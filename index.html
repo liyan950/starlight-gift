@@ -3159,6 +3159,27 @@ async function fetchStoredGift(id) {
   const owner = GIFT_STORE.owner;
   const repo = GIFT_STORE.repo;
   const branch = GIFT_STORE.branch;
+
+  // 1) 带令牌走 API（仓库可以是私有的，照片不公开）
+  if (storeReady()) {
+    try {
+      const res = await fetch(
+        'https://api.github.com/repos/' + owner + '/' + repo + '/contents/g/' + id + '.json?ref=' + branch,
+        {
+          cache: 'no-store',
+          headers: { Authorization: 'Bearer ' + GIFT_STORE.token, Accept: 'application/vnd.github+json' },
+        }
+      );
+      if (res.ok) {
+        const wrapped = await res.json();
+        return JSON.parse(base64ToUtf8(wrapped.content));
+      }
+    } catch (err) {
+      console.warn('[store] 令牌读取失败', err && err.message);
+    }
+  }
+
+  // 2) 公开仓库/公共 CDN 兜底
   const urls = [
     'https://cdn.jsdelivr.net/gh/' + owner + '/' + repo + '@' + branch + '/g/' + id + '.json',
     'https://raw.githubusercontent.com/' + owner + '/' + repo + '/' + branch + '/g/' + id + '.json',
