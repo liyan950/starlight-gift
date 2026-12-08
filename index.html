@@ -5077,6 +5077,7 @@ function compressToDataUrl(file, max = 900, quality = 0.86) {
 }
 
 async function addUserPhoto(src) {
+  if (!THREE) throw new Error('three.js 尚未加载');
   const count = photos.filter((p) => p.kind === 'user').length;
   if (count >= CUSTOM.maxPhotos) return null;
   const img = await loadImage(src);
@@ -5087,6 +5088,7 @@ async function addUserPhoto(src) {
 async function handleFiles(fileList) {
   const files = Array.from(fileList || []).filter((f) => f.type.startsWith('image/'));
   if (!files.length) return;
+  if (!THREE) { toast('页面还在加载，请等几秒再放照片'); return; }
 
   const used = photos.filter((p) => p.kind === 'user').length;
   const room = Math.max(0, CUSTOM.maxPhotos - used);
