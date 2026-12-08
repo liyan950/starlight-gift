@@ -3152,9 +3152,11 @@ async function compressToBudget(src, maxChars) {
 }
 
 /** 把照片 + 文案打包进 URL 的 # 部分（# 不会发给服务器，所以没有 8KB 限制） */
-async function buildEmbeddedPayload(photoSources) {
-  const list = photoSources.slice(0, EMBED_MAX_PHOTOS);
-  const budget = Math.max(6000, Math.floor(EMBED_BUDGET_CHARS / Math.max(1, list.length)));
+async function buildEmbeddedPayload(photoSources, opts = {}) {
+  const maxPhotos = opts.maxPhotos || EMBED_MAX_PHOTOS;
+  const totalBudget = opts.budget || EMBED_BUDGET_CHARS;
+  const list = photoSources.slice(0, maxPhotos);
+  const budget = Math.max(4000, Math.floor(totalBudget / Math.max(1, list.length)));
   const photos = [];
   for (const src of list) {
     const small = await compressToBudget(src, budget);
@@ -3239,13 +3241,29 @@ async function generateShareLink(btn) {
     if (!uploaded) {
       if (userPhotos.length) {
         try {
-          const embedded = await buildEmbeddedPayload(userPhotos.map((p) => p.source));
+          const sources = userPhotos.map((p) => p.source);
+          let embedded = await buildEmbeddedPayload(sources);
+          let short = '';
           if (embedded) {
-            let short = '';
-            try { short = await shortenLongUrl(embedded.longUrl); } catch (err) { console.warn('[share] 短链生成失败', err); }
+            try {
+              short = await shortenLongUrl(embedded.longUrl);
+            } catch (err) {
+              console.warn('[share] 短链失败，尝试更小的包重试', err);
+              const retry = await buildEmbeddedPayload(sources, { maxPhotos: 3, budget: 30000 });
+              if (retry) {
+                try {
+                  short = await shortenLongUrl(retry.longUrl);
+                  embedded = retry;
+                } catch (err2) {
+                  console.warn('[share] 重试仍失败', err2);
+                }
+              }
+            }
+          }
+          if (embedded) {
             url = short || embedded.longUrl;
             note = '已把 ' + embedded.count + ' 张照片压缩后打包进链接，对方打开就能看到同样的照片。';
-            if (!short) note += ' 这次没缩短成功，链接较长，建议直接复制发送。';
+            if (!short) note += ' 链接缩短失败，链接会较长，建议直接复制发送。';
           }
         } catch (err) {
           console.warn('[share] 照片打包失败', err);
