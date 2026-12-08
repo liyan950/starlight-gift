@@ -3082,6 +3082,116 @@ function openShareModal(url, note) {
   }, 120);
 }
 
+/* ---------- 纯静态托管下的「照片打包进链接」 ---------- */
+const EMBED_BUDGET_CHARS = 58000;   // 最终链接长度预算（数据部分；base64 后约 78KB）
+const EMBED_MAX_PHOTOS = 8;
+
+function b64urlEncode(str) {
+  const bytes = new TextEncoder().encode(str);
+  let bin = '';
+  for (let i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]);
+  return btoa(bin).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+}
+
+function b64urlDecode(str) {
+  let b64 = str.replace(/-/g, '+').replace(/_/g, '/');
+  while (b64.length % 4) b64 += '=';
+  const bin = atob(b64);
+  const bytes = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+  return new TextDecoder().decode(bytes);
+}
+
+function readEmbeddedGift() {
+  const hash = location.hash || '';
+  if (!hash.startsWith('#p=')) return null;
+  try {
+    const data = JSON.parse(b64urlDecode(hash.slice(3)));
+    return data && data.v === 1 ? data : null;
+  } catch (err) {
+    console.warn('[embed] 链接数据解析失败', err);
+    return null;
+  }
+}
+
+function compressDataUrl(src, maxSide, quality) {
+  return new Promise((resolve) => {
+    const img = new Image();
+    img.onload = () => {
+      const scale = Math.min(1, maxSide / Math.max(img.width, img.height));
+      const w = Math.max(1, Math.round(img.width * scale));
+      const h = Math.max(1, Math.round(img.height * scale));
+      const cv = document.createElement('canvas');
+      cv.width = w;
+      cv.height = h;
+      const ctx = cv.getContext('2d');
+      ctx.imageSmoothingEnabled = true;
+      ctx.imageSmoothingQuality = 'high';
+      ctx.drawImage(img, 0, 0, w, h);
+      try { resolve(cv.toDataURL('image/jpeg', quality)); } catch (err) { resolve(null); }
+    };
+    img.onerror = () => resolve(null);
+    img.src = src;
+  });
+}
+
+/** 把一张照片压缩到指定字符预算内（先降分辨率再降质量） */
+async function compressToBudget(src, maxChars) {
+  const sides = [520, 460, 400, 360, 320, 280, 240];
+  const qualities = [0.62, 0.54, 0.46, 0.38, 0.32];
+  let smallest = null;
+  for (const side of sides) {
+    for (const q of qualities) {
+      const data = await compressDataUrl(src, side, q);
+      if (!data) return null;
+      if (!smallest || data.length < smallest.length) smallest = data;
+      if (data.length <= maxChars) return data;
+    }
+  }
+  return smallest;
+}
+
+/** 把照片 + 文案打包进 URL 的 # 部分（# 不会发给服务器，所以没有 8KB 限制） */
+async function buildEmbeddedPayload(photoSources) {
+  const list = photoSources.slice(0, EMBED_MAX_PHOTOS);
+  const budget = Math.max(6000, Math.floor(EMBED_BUDGET_CHARS / Math.max(1, list.length)));
+  const photos = [];
+  for (const src of list) {
+    const small = await compressToBudget(src, budget);
+    if (small) photos.push(small);
+  }
+  if (!photos.length) return null;
+  const payload = {
+    v: 1,
+    to: CUSTOM.to,
+    from: CUSTOM.from,
+    t: CUSTOM.title,
+    m: CUSTOM.msg,
+    th: CUSTOM.theme,
+    ph: photos,
+  };
+  const encoded = b64urlEncode(JSON.stringify(payload));
+  const longUrl = appRoot() + '#p=' + encoded;
+  return { longUrl, count: photos.length };
+}
+
+/** 用 spoo.me 缩短链接（支持 90KB+ 的长地址，浏览器可直接调用） */
+async function shortenLongUrl(longUrl) {
+  const body = new URLSearchParams({ url: longUrl });
+  const res = await fetch('https://spoo.me/', {
+    method: 'POST',
+    body,
+    headers: { Accept: 'application/json' },
+  });
+  if (!res.ok) {
+    const detail = await res.text().catch(() => '');
+    throw new Error('shorten HTTP ' + res.status + ' ' + detail.slice(0, 80));
+  }
+  const data = await res.json();
+  if (!data || !data.short_url) throw new Error('no short url');
+  return String(data.short_url).replace(/^http:/, 'https:');
+}
+
 async function uploadGiftPayload() {
   const userPhotos = photos.filter((p) => p.kind === 'user' && p.source);
   const payload = {
@@ -3114,16 +3224,39 @@ async function generateShareLink(btn) {
     let url = '';
     let note = '';
 
-    try {
-      const id = await uploadGiftPayload();
-      url = buildShareUrl({ g: id });
-      note = userPhotos.length
-        ? '链接里已打包 ' + userPhotos.length + ' 张照片和你们的名字，手机打开就能看到同一份礼物。'
-        : '链接里已带上收礼人、落款和配色；照片可以到对方手机上再添加。';
-    } catch (err) {
-      console.warn('[share] 上传礼包失败，退回文字链接', err);
-      url = buildShareUrl();
-      note = '这台页面没有可用的上传服务，只能分享文字版（照片不会跟着走）。';
+    let uploaded = false;
+    if (userPhotos.length) {
+      try {
+        const id = await uploadGiftPayload();
+        url = buildShareUrl({ g: id });
+        note = '链接里已打包 ' + userPhotos.length + ' 张照片和你们的名字，手机打开就能看到同一份礼物。';
+        uploaded = true;
+      } catch (err) {
+        console.warn('[share] 没有后端，改用「照片打包进链接」', err);
+      }
+    }
+
+    if (!uploaded) {
+      if (userPhotos.length) {
+        try {
+          const embedded = await buildEmbeddedPayload(userPhotos.map((p) => p.source));
+          if (embedded) {
+            let short = '';
+            try { short = await shortenLongUrl(embedded.longUrl); } catch (err) { console.warn('[share] 短链生成失败', err); }
+            url = short || embedded.longUrl;
+            note = '已把 ' + embedded.count + ' 张照片压缩后打包进链接，对方打开就能看到同样的照片。';
+            if (!short) note += ' 这次没缩短成功，链接较长，建议直接复制发送。';
+          }
+        } catch (err) {
+          console.warn('[share] 照片打包失败', err);
+        }
+      }
+      if (!url) {
+        url = buildShareUrl();
+        note = userPhotos.length
+          ? '照片打包失败，只能分享文字版；可以少放几张照片再试。'
+          : '链接里已带上收礼人、落款和配色；照片可以到对方手机上再添加。';
+      }
     }
 
     if (!url) {
@@ -3149,7 +3282,25 @@ function giftIdFromLocation() {
   return match ? match[1] : '';
 }
 
+function applyGiftFromHash() {
+  const data = readEmbeddedGift();
+  if (!data) return false;
+  if (typeof data.to === 'string' && data.to) CUSTOM.to = data.to.slice(0, 24);
+  if (typeof data.from === 'string' && data.from) CUSTOM.from = data.from.slice(0, 28);
+  if (typeof data.t === 'string' && data.t) CUSTOM.title = data.t.slice(0, 36);
+  if (typeof data.m === 'string' && data.m) CUSTOM.msg = data.m.slice(0, 300);
+  if (data.th && THEMES[data.th]) CUSTOM.theme = data.th;
+  if (Array.isArray(data.ph)) {
+    giftPhotos = data.ph
+      .filter((u) => typeof u === 'string' && u.startsWith('data:image/'))
+      .slice(0, CUSTOM.maxPhotos);
+  }
+  CUSTOM.photos = [];
+  return true;
+}
+
 async function maybeLoadGiftFromUrl() {
+  if (readEmbeddedGift()) return;   // 链接里已经带了照片，不用再请求服务器
   const id = giftIdFromLocation();
   if (!id) return;
   try {
@@ -6259,6 +6410,7 @@ window.STARLIGHT = { CUSTOM, THEMES, photos, state, setMode, focusPhoto, setThem
 
 (async function boot() {
   loadConfig();
+  applyGiftFromHash();            // 链接 #p=xxx：照片/名字打包在链接里
   await maybeLoadGiftFromUrl();   // 礼物链接 ?g=xxx：把名字、主题、照片取回来
   applyTexts();
   bindCover();
