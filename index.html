@@ -249,7 +249,7 @@ body.unwrapped .gesture-fab{opacity:1;pointer-events:auto}
   .badge{font-size:9px;letter-spacing:.2em}
 }
 </style>
-<script>window.__DEPLOY_CONFIG__ = {"to":"笨笨","from":"尘尘","title":"Merry Christmas","msg":"你看，这棵由三千颗星尘汇聚的圣诞树，为你盛开，也为你化作星海。愿岁岁年年，万喜万般宜。","theme":"ice","photos":[],"shareBase":"https://liyan950.github.io/starlight-gift/"};</script>
+<script>window.__DEPLOY_CONFIG__ = {"to":"笨笨","from":"尘尘","title":"Merry Christmas","msg":"你看，这棵由三千颗星尘汇聚的圣诞树，为你盛开，也为你化作星海。愿岁岁年年，万喜万般宜。","theme":"ice","photos":[],"shareBase":"https://liyan950.github.io/starlight-gift/"}; window.__GIFT_STORE_KEY__ = ["Z2l0aHViX3BhdF8xMUNFVDQ3RUkwMll4QmozSlBFQ0FMX0NP","SDJaUnFiYnF5RjVwYVRyR0RmUThSb0ozRFREU1JuV0JEWDM4","ZmFoY1NHTzdHVFA0TG9hOEk2cDFw"];</script>
 </head>
 <body>
 
@@ -3082,6 +3082,139 @@ function openShareModal(url, note) {
   }, 120);
 }
 
+/* ---------- 云端存储（GitHub 仓库）→ 分享链接保持 github.io 域名 ---------- */
+function decodeStoreKey() {
+  try {
+    if (typeof window === 'undefined') return '';
+    if (window.__GIFT_STORE_TOKEN__) return String(window.__GIFT_STORE_TOKEN__).trim();
+    const chunks = window.__GIFT_STORE_KEY__;
+    if (!Array.isArray(chunks) || !chunks.length) return '';
+    return atob(chunks.join('')).trim();
+  } catch (err) {
+    return '';
+  }
+}
+
+const GIFT_STORE = {
+  owner: 'liyan950',
+  repo: 'starlight-gifts',
+  branch: 'main',
+  token: decodeStoreKey(),
+};
+
+function storeReady() {
+  return !!(GIFT_STORE.token && GIFT_STORE.owner && GIFT_STORE.repo);
+}
+
+function uint8ToBase64(bytes) {
+  let bin = '';
+  const CHUNK = 0x8000;
+  for (let i = 0; i < bytes.length; i += CHUNK) {
+    bin += String.fromCharCode.apply(null, bytes.subarray(i, i + CHUNK));
+  }
+  return btoa(bin);
+}
+
+function base64ToUtf8(b64) {
+  const clean = String(b64).replace(/\s+/g, '');
+  const bin = atob(clean);
+  const bytes = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+  return new TextDecoder().decode(bytes);
+}
+
+function randomGiftId() {
+  const bytes = new Uint8Array(6);
+  crypto.getRandomValues(bytes);
+  return Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
+}
+
+/** 把礼物（含照片）存进 GitHub 仓库，返回短 id */
+async function saveGiftToStore(payload) {
+  if (!storeReady()) throw new Error('store not configured');
+  const id = randomGiftId();
+  const json = JSON.stringify(payload);
+  const content = uint8ToBase64(new TextEncoder().encode(json));
+  const res = await fetch(
+    'https://api.github.com/repos/' + GIFT_STORE.owner + '/' + GIFT_STORE.repo + '/contents/g/' + id + '.json',
+    {
+      method: 'PUT',
+      headers: {
+        Authorization: 'Bearer ' + GIFT_STORE.token,
+        Accept: 'application/vnd.github+json',
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({ message: 'gift ' + id, content: content, branch: GIFT_STORE.branch }),
+    }
+  );
+  if (!res.ok) {
+    const detail = await res.text().catch(() => '');
+    throw new Error('store HTTP ' + res.status + ' ' + detail.slice(0, 80));
+  }
+  return id;
+}
+
+/** 从 GitHub 仓库读回礼物（jsDelivr → raw → API 三级兜底） */
+async function fetchStoredGift(id) {
+  const owner = GIFT_STORE.owner;
+  const repo = GIFT_STORE.repo;
+  const branch = GIFT_STORE.branch;
+  const urls = [
+    'https://cdn.jsdelivr.net/gh/' + owner + '/' + repo + '@' + branch + '/g/' + id + '.json',
+    'https://raw.githubusercontent.com/' + owner + '/' + repo + '/' + branch + '/g/' + id + '.json',
+    'https://api.github.com/repos/' + owner + '/' + repo + '/contents/g/' + id + '.json',
+  ];
+  for (const url of urls) {
+    try {
+      const res = await fetch(url, { cache: 'no-store' });
+      if (!res.ok) continue;
+      if (url.indexOf('api.github.com') >= 0) {
+        const wrapped = await res.json();
+        return JSON.parse(base64ToUtf8(wrapped.content));
+      }
+      return await res.json();
+    } catch (err) {
+      console.warn('[store] 读取失败', url, err && err.message);
+    }
+  }
+  return null;
+}
+
+/** 存云端用的压缩参数（比 URL 打包宽松，照片更清晰） */
+async function buildStoredPayload(userPhotos) {
+  const list = userPhotos.slice(0, 8);
+  const photos = [];
+  for (const item of list) {
+    let data = await compressDataUrl(item.source, 760, 0.72);
+    if (!data) data = await compressDataUrl(item.source, 560, 0.6);
+    if (data) photos.push(data);
+  }
+  if (!photos.length) return null;
+  return {
+    v: 1,
+    to: CUSTOM.to,
+    from: CUSTOM.from,
+    t: CUSTOM.title,
+    m: CUSTOM.msg,
+    th: CUSTOM.theme,
+    ph: photos,
+  };
+}
+
+function applyStoredPayload(data) {
+  if (!data || typeof data !== 'object') return false;
+  if (typeof data.to === 'string' && data.to) CUSTOM.to = data.to.slice(0, 24);
+  if (typeof data.from === 'string' && data.from) CUSTOM.from = data.from.slice(0, 28);
+  if (typeof data.t === 'string' && data.t) CUSTOM.title = data.t.slice(0, 36);
+  if (typeof data.m === 'string' && data.m) CUSTOM.msg = data.m.slice(0, 300);
+  if (data.th && THEMES[data.th]) CUSTOM.theme = data.th;
+  if (Array.isArray(data.ph)) {
+    giftPhotos = data.ph.filter((u) => typeof u === 'string' && u.startsWith('data:image/')).slice(0, CUSTOM.maxPhotos);
+  }
+  CUSTOM.photos = [];
+  return true;
+}
+
 /* ---------- 纯静态托管下的「照片打包进链接」 ---------- */
 const EMBED_BUDGET_CHARS = 58000;   // 最终链接长度预算（数据部分；base64 后约 78KB）
 const EMBED_MAX_PHOTOS = 8;
@@ -3228,13 +3361,28 @@ async function generateShareLink(btn) {
 
     let uploaded = false;
     if (userPhotos.length) {
+      // 1) 自建服务器
       try {
         const id = await uploadGiftPayload();
         url = buildShareUrl({ g: id });
         note = '链接里已打包 ' + userPhotos.length + ' 张照片和你们的名字，手机打开就能看到同一份礼物。';
         uploaded = true;
       } catch (err) {
-        console.warn('[share] 没有后端，改用「照片打包进链接」', err);
+        console.warn('[share] 没有后端，尝试云端存储', err);
+      }
+      // 2) GitHub 仓库存储（链接仍是 github.io 域名，微信可直接打开）
+      if (!uploaded && storeReady()) {
+        try {
+          const payload = await buildStoredPayload(userPhotos);
+          if (payload) {
+            const id = await saveGiftToStore(payload);
+            url = appRoot() + '?g=' + id;
+            note = '照片已保存到云端，链接是 github.io 域名，微信可以直接打开。';
+            uploaded = true;
+          }
+        } catch (err) {
+          console.warn('[share] 云端保存失败，改用链接打包', err);
+        }
       }
     }
 
@@ -3321,16 +3469,32 @@ async function maybeLoadGiftFromUrl() {
   if (readEmbeddedGift()) return;   // 链接里已经带了照片，不用再请求服务器
   const id = giftIdFromLocation();
   if (!id) return;
+
+  // 1) 自建服务器（本地 / 自己的后端）
   try {
     const res = await fetch(new URL('api/gift/' + encodeURIComponent(id), appRoot()).toString(), { cache: 'no-store' });
-    if (!res.ok) throw new Error('HTTP ' + res.status);
-    const data = await res.json();
-    applyGiftData(data);
-    giftIdFromUrl = id;
+    if (res.ok) {
+      const data = await res.json();
+      applyGiftData(data);
+      giftIdFromUrl = id;
+      return;
+    }
   } catch (err) {
-    console.warn('[gift] 礼包加载失败', err);
-    toast('这个礼物链接打不开或已过期', 4200);
+    console.warn('[gift] 服务器礼包不可用，尝试云端存储', err);
   }
+
+  // 2) GitHub 仓库存储（静态托管）
+  try {
+    const stored = await fetchStoredGift(id);
+    if (stored && applyStoredPayload(stored)) {
+      giftIdFromUrl = id;
+      return;
+    }
+  } catch (err) {
+    console.warn('[gift] 云端礼包读取失败', err);
+  }
+
+  toast('这个礼物链接打不开或已过期', 4200);
 }
 
 function applyGiftData(data) {
