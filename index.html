@@ -11,15 +11,15 @@
    0. 基础样式
    ============================================================ */
 :root{
-  --accent:#ffb7d5;
-  --glow:rgba(255,150,200,.6);
+  --accent:#ffa8cf;
+  --glow:rgba(255,92,160,.6);
   --title-top:#ffffff;
-  --title-bottom:#ff9ec4;
+  --title-bottom:#ff86b8;
   --serif: Georgia, "Times New Roman", "Songti SC", "STSong", "SimSun", serif;
   --sans: -apple-system, BlinkMacSystemFont, "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
 }
 *{box-sizing:border-box}
-html,body{margin:0;height:100%;overflow:hidden;background:#12050f;color:#f6eef4;
+html,body{margin:0;height:100%;overflow:hidden;background:#0d0310;color:#f9eef5;
   font-family:var(--sans);-webkit-font-smoothing:antialiased;-webkit-tap-highlight-color:transparent;user-select:none}
 button{font-family:inherit}
 #stage{position:fixed;inset:0;z-index:1}
@@ -2759,7 +2759,7 @@ const CUSTOM = {
   // 隔空手势（MediaPipe）：pinchRatio 越小越难捏合触发，debounceFrames 越大越稳但越迟钝
   gestures: { pinchRatio: 0.34, minHandSize: 0.025, debounceFrames: 4 },
   // 泛光（让星尘/灯串/雪花真正“发光”的关键）：strength 光晕强度 / threshold 亮部阈值
-  bloom: { strength: 0.86, threshold: 0.85, wide: 0.5, exposure: 1.06, saturation: 1.22 },
+  bloom: { strength: 0.55, threshold: 1.06, wide: 0.13, exposure: 1.02, saturation: 1.5 },
 };
 
 /* 三套配色：粒子 → 树身、灯串、星尘；primary → 相框 */
@@ -2776,15 +2776,15 @@ const THEMES = {
     crystal: 0xffc97e, burst: 0xffe6b8, ribbon: 0xffe2ae,
   },
   rose: {
-    key: 'rose', primary: 0xffd9e8, bg: 0x12050f, fog: 0x12050f,
-    treeInner: 0xd23a86, treeOuter: 0xff6fae, treeTip: 0xfff0f8,
-    garland: 0xffd9ec, garlandRed: 0xe0407f, ground: 0xff9cc8,
-    starColor: 0xfff2f8, starHalo: 0xffb8dc, starPoints: 8,
-    ornament: 0xd94a6a, ornamentEmissive: 0x3a0410, innerLight: 0xff5fa8,
-    spotMain: 0xffc0dc, spotBack: 0xa56bff,
-    cssAccent: '#ffb7d5', cssGlow: 'rgba(255,150,200,.6)',
-    titleTop: '#ffffff', titleBottom: '#ff9ec4',
-    crystal: 0xff94bd, burst: 0xffc6da, ribbon: 0xffd3ea,
+    key: 'rose', primary: 0xffd6e8, bg: 0x0d0310, fog: 0x0d0310,
+    treeInner: 0xd2106a, treeOuter: 0xff44a0, treeTip: 0xfff0f9,
+    garland: 0xffd9ec, garlandRed: 0xe0407f, ground: 0xff6ab4,
+    starColor: 0xffffff, starHalo: 0xffa8d4, starPoints: 8,
+    ornament: 0xd94a6a, ornamentEmissive: 0x3a0410, innerLight: 0xff3f95,
+    spotMain: 0xffc6de, spotBack: 0xb066ff,
+    cssAccent: '#ffa8cf', cssGlow: 'rgba(255,92,160,.6)',
+    titleTop: '#ffffff', titleBottom: '#ff86b8',
+    crystal: 0xff7ab0, burst: 0xffb6d8, ribbon: 0xffc4e4,
   },
   ice: {
     key: 'ice', primary: 0xe8eef8, bg: 0x040b18, fog: 0x040b18,
@@ -2815,9 +2815,9 @@ const AURORA_COLORS = {
 
 /* 画质档位：粒子越多越华丽，手机自动降档 */
 const QUALITY = {
-  high:   { points: 22000, snow: 1800, pr: 2.0, bloom: 0.5 },
-  medium: { points: 15000, snow: 1200, pr: 1.8, bloom: 0.5 },
-  low:    { points: 9000,  snow: 750,  pr: 1.4, bloom: 0.4 },
+  high:   { points: 52000,  snow: 1400, pr: 2.0, bloom: 0.5 },
+  medium: { points: 36000,  snow: 1000, pr: 1.8, bloom: 0.5 },
+  low:    { points: 22000,  snow: 650,  pr: 1.4, bloom: 0.4 },
 };
 
 /* 三个候选 three.js 地址：优先本地 vendor（离线），失败自动换 CDN */
@@ -3636,7 +3636,8 @@ const KIND_GLINT = 1;   // 枝尖十字星芒
 const KIND_PEARL = 2;   // 螺旋灯串 / 底部光环
 const KIND_CORE = 3;    // 树心暖光
 const KIND_GROUND = 4;  // 地面星尘
-const KIND_STREAK = 5;  // 针叶高光短划
+const KIND_STREAK = 5;  // 径向针叶光划
+const KIND_FROST = 6;   // 枝尖白霜星点
 
 const TREE_VERT = /* glsl */`
   uniform float uTime;
@@ -3665,11 +3666,9 @@ const TREE_VERT = /* glsl */`
   varying float vAngle;
 
   void main() {
-    // 自下而上依次聚合：aDelay 0 = 树底先到，1 = 树尖最后到
     float m = clamp((uMorph - aDelay * 0.35) / 0.65, 0.0, 1.0);
     m = m * m * (3.0 - 2.0 * m);
 
-    // 星云态：缓慢漂浮
     vec3 drift = vec3(
       sin(uTime * 0.50 + aSeed * 41.0),
       cos(uTime * 0.40 + aSeed * 29.0),
@@ -3677,17 +3676,16 @@ const TREE_VERT = /* glsl */`
     ) * 0.7;
     vec3 p = mix(aScatter + drift, position, m);
 
-    // 汇聚 / 炸开的途中叠加螺旋涡流（两端为 0，中段最强）
     float swirl = (1.0 - m) * m * 4.0 * (2.2 + aSeed * 2.4);
-    if (aKind > 3.5 && aKind < 4.5) swirl += uTime * (0.05 + aSeed * 0.05); // 地面星尘慢慢转
+    if (aKind > 3.5 && aKind < 4.5) swirl += uTime * (0.05 + aSeed * 0.05);
     float cs = cos(swirl);
     float sn = sin(swirl);
     p.xz = mat2(cs, -sn, sn, cs) * p.xz;
 
     // 成树后枝尖随微风轻摆
-    p.x += sin(uTime * 1.3 + position.y * 0.6 + aSeed * 6.0) * 0.05 * aTone * m;
+    p.x += sin(uTime * 1.3 + position.y * 0.6 + aSeed * 6.0) * 0.04 * aTone * m;
 
-    // 星爆：充能时向树心一缩；炸开时沿径向 + 随机方向飞出，带整体旋转与上浮
+    // 星爆：充能内缩；炸开沿径向 + 随机方向飞出
     p *= 1.0 - 0.055 * uCharge;
     if (uBurst > 0.0001) {
       vec3 radial = normalize(vec3(position.x, position.y * 0.55 + 0.45, position.z) + vec3(0.0001));
@@ -3709,45 +3707,53 @@ const TREE_VERT = /* glsl */`
     vec4 mv = modelViewMatrix * vec4(p, 1.0);
     gl_Position = projectionMatrix * mv;
 
-    float tw = 0.70 + 0.30 * sin(uTime * (1.4 + aSeed * 3.0) + aSeed * 60.0);
+    // 针叶光划沿枝条径向（世界方向投影到屏幕空间），其余粒子随机朝向
+    vec3 worldDir = vec3(position.x, -0.65, position.z);
+    vec4 vd = viewMatrix * vec4(worldDir, 0.0);
+    float ang = atan(vd.y, vd.x);
+    if (aKind < 4.5 || aKind > 5.5) ang = aSeed * 6.28318;
+
+    float tw = 0.66 + 0.34 * sin(uTime * (1.3 + aSeed * 4.0) + aSeed * 60.0);
     float size = aSize;
     vec3 col;
     float alpha;
 
-    if (aKind < 0.5) {              // 针叶层：内深玫红 → 外粉 → 枝尖霜白
-      col = mix(uInner, uOuter, smoothstep(0.05, 0.62, aTone));
-      col = mix(col, uTip, smoothstep(0.82, 0.99, aTone));
-      alpha = 0.19 * tw;
+    if (aKind < 0.5) {              // 细小针叶星尘
+      col = mix(uInner, uOuter, smoothstep(0.06, 0.72, aTone));
+      col = mix(col, uTip, smoothstep(0.93, 1.0, aTone) * 0.6);
+      alpha = 0.16 * (0.68 + 0.32 * tw);
     } else if (aKind < 1.5) {       // 白色四芒星闪烁
-      float g = pow(0.5 + 0.5 * sin(uTime * (0.8 + aSeed * 1.7) + aSeed * 90.0), 7.0);
-      col = uTip * 2.1;
-      size *= 0.30 + 0.70 * g;
-      alpha = 0.14 + 0.86 * g;
-    } else if (aKind < 2.5) {       // 柔光星点 / 地面光环
-      col = mix(uOuter, uTip, 0.62) * 1.3;
-      alpha = 0.20 + 0.18 * tw;
+      float g = pow(0.5 + 0.5 * sin(uTime * (0.9 + aSeed * 2.2) + aSeed * 90.0), 5.0);
+      col = vec3(1.0, 0.96, 0.99) * 2.3;
+      size *= 0.25 + 0.75 * g;
+      alpha = 0.35 + 0.65 * g;
+    } else if (aKind < 2.5) {       // 发光圆珠
+      col = mix(uOuter, vec3(1.0, 0.93, 0.97), 0.55) * 1.6;
+      alpha = 0.22 + 0.12 * tw;
     } else if (aKind < 3.5) {       // 树心深玫光
       col = uInner;
-      alpha = 0.09 * tw;
+      alpha = 0.028 * tw;
     } else if (aKind < 4.5) {       // 地面星尘涟漪
       float r = length(position.xz);
       float wave = 0.35 + 0.65 * pow(0.5 + 0.5 * sin(r * 1.1 - uTime * 1.6), 3.0);
-      col = uGround;
-      alpha = 0.42 * wave * tw * m;
-    } else {                        // 针叶高光短划
-      col = mix(uOuter, uTip, 0.72) * 1.4;
-      alpha = 0.17 * (0.55 + 0.45 * tw);
+      col = uGround * 1.3;
+      alpha = 0.20 * wave * tw * m;
+    } else if (aKind < 5.5) {       // 径向针叶光划
+      col = mix(uOuter, vec3(1.0, 0.94, 0.98), 0.12 + 0.35 * aTone) * 1.45;
+      alpha = 0.055 + 0.075 * aTone;
+    } else {                        // 枝尖白霜星点
+      col = mix(uTip, vec3(1.0), 0.5) * 1.7;
+      alpha = 0.12 + 0.07 * tw;
     }
 
-    if (aKind < 0.5 || aKind > 2.5) alpha *= mix(0.75, 1.0, m);
-
+    if (aKind > 3.5 && aKind < 4.5) alpha *= mix(0.6, 1.0, m);
     alpha *= 1.0 + uBurstGlow * 0.55;
     size *= 1.0 + 0.26 * uBurstGlow;
 
     vColor = col * alpha * uBrightness;
     vKind = aKind;
-    vAngle = aSeed * 6.28318;
-    gl_PointSize = size * uSizeScale / max(1.0, -mv.z);
+    vAngle = ang;
+    gl_PointSize = min(size * uSizeScale / max(1.0, -mv.z), 180.0);
   }
 `;
 
@@ -3764,22 +3770,32 @@ const TREE_FRAG = /* glsl */`
     float a;
     if (vKind > 0.5 && vKind < 1.5) {
       // 十字星芒
-      float core = exp(-d * d * 90.0);
-      float rays = exp(-abs(p.x) * 78.0) * exp(-abs(p.y) * 5.0)
-                 + exp(-abs(p.y) * 78.0) * exp(-abs(p.x) * 5.0);
-      a = (core + rays * 0.7) * smoothstep(0.5, 0.32, d);
-    } else if (vKind > 4.5) {
-      // 旋转短光划
+      float core = exp(-d * d * 110.0);
+      float rays = exp(-abs(p.x) * 92.0) * exp(-abs(p.y) * 5.5)
+                 + exp(-abs(p.y) * 92.0) * exp(-abs(p.x) * 5.5);
+      a = (core + rays * 0.95) * smoothstep(0.5, 0.34, d);
+    } else if (vKind > 1.5 && vKind < 2.5) {
+      // 发光圆珠：紧芯 + 淡晕
+      a = exp(-d * d * 60.0) + smoothstep(0.5, 0.28, d) * 0.22;
+    } else if (vKind > 2.5 && vKind < 3.5) {
+      // 树心柔光
+      a = exp(-d * d * 14.0);
+    } else if (vKind > 4.5 && vKind < 5.5) {
+      // 径向针叶光划：细长、边缘锐利
       float ca = cos(vAngle);
       float sa = sin(vAngle);
       vec2 q = mat2(ca, -sa, sa, ca) * p;
-      a = exp(-q.y * q.y * 170.0) * exp(-q.x * q.x * 8.5) * 1.5;
-      if (a < 0.004) discard;
-    } else if (vKind > 1.5 && vKind < 2.5) {
-      // 柔光星点
-      a = smoothstep(0.5, 0.3, d) * 0.7 + exp(-d * d * 45.0) * 0.6;
+      a = exp(-q.y * q.y * 900.0) * exp(-q.x * q.x * 9.0) * 1.8;
+      if (a < 0.006) discard;
+    } else if (vKind > 5.5) {
+      // 枝尖白霜：紧芯小星
+      float core = exp(-d * d * 70.0);
+      float rays = exp(-abs(p.x) * 80.0) * exp(-abs(p.y) * 10.0)
+                 + exp(-abs(p.y) * 80.0) * exp(-abs(p.x) * 10.0);
+      a = core + rays * 0.55;
     } else {
-      a = exp(-d * d * 16.0);
+      // 细小星尘：锐利小点
+      a = exp(-d * d * 80.0);
     }
 
     gl_FragColor = vec4(vColor * a, 1.0);
@@ -3792,10 +3808,8 @@ function buildTreeGeometry(total) {
   const baseY = -H / 2;
 
   const pos = [], scat = [], tone = [], kind = [], size = [], seed = [], delay = [];
-
   const push = (x, y, z, t, k, s, dl) => {
     pos.push(x, y, z);
-    // 星云态位置：一个扁球壳
     const rr = 9 + Math.random() * 18;
     const th = Math.random() * Math.PI * 2;
     const ph = Math.acos(2 * Math.random() - 1);
@@ -3807,126 +3821,103 @@ function buildTreeGeometry(total) {
     delay.push(clamp(dl, 0, 1));
   };
 
-  const coneR = (h) => R * Math.pow(1 - h, 0.88) + 0.55;
+  // 树形包络：接近直线的圆锥（底部外撇一点），轮廓干净不再出现台阶
+  const coneR = (h) => R * (Math.pow(1 - h, 0.93) + 0.05);
   const gauss = () => (Math.random() + Math.random() + Math.random() - 1.5) / 1.5;
+  const TAU = Math.PI * 2;
 
-  // 视频同款分层松树：12 层枝条，每层一圈微微下垂的枝，枝尖发白
-  const TIERS = 12;
-  const tierH = 0.9 / TIERS;
-  const tierProb = [];
-  let probSum = 0;
-  for (let i = 0; i < TIERS; i++) {
-    const h = 0.02 + (i + 0.5) * tierH;
-    const p = Math.pow(1 - h, 0.85) + 0.18;
-    tierProb.push(p);
-    probSum += p;
-  }
-  const pickTier = () => {
-    let r = Math.random() * probSum;
-    for (let i = 0; i < TIERS; i++) { r -= tierProb[i]; if (r <= 0) return i; }
-    return TIERS - 1;
+  // 一根松枝上的采样点：h 层高，u 沿枝从内(0)到尖(1)
+  const sampleBranch = () => {
+    const h = 0.008 + 0.975 * Math.pow(Math.random(), 1.15);
+    // 6 层轻羽毛：每层靠下的枝略长，形成松枝层次感但不出现硬台阶
+    const tierSaw = (h * 5.5) % 1;
+    const tierLen = 1.0 - 0.17 * tierSaw;
+    // 22 根主枝按黄金角排布，少数点随机散落
+    const bi = Math.floor(Math.random() * 22);
+    const ang = (Math.random() < 0.84 ? bi * 2.39996 + h * 2.4 : Math.random() * TAU) + gauss() * 0.07;
+    const u = Math.pow(Math.random(), 0.58);
+    const tip = coneR(h) * tierLen * (0.86 + 0.20 * Math.random());
+    const r = tip * (0.20 + 0.80 * u);
+    const droop = (0.30 + 0.55 * (1 - h)) * u * u * 0.6;
+    const y = baseY + H * h - droop + gauss() * (0.08 + 0.24 * u);
+    return {
+      x: Math.cos(ang) * r + gauss() * (0.03 + 0.22 * u),
+      y,
+      z: Math.sin(ang) * r + gauss() * (0.03 + 0.22 * u),
+      u,
+      h,
+    };
   };
 
-  // 枝条上的一点：u 越大越靠枝尖；同一层有固定数量的枝向
-  const branchPoint = (tier, u, extraFuzz) => {
-    const h0 = 0.02 + tier * tierH;
-    const branches = 12 + (tier < 4 ? 3 : 0);
-    const a0 = tier * 0.63 + 0.35;
-    const b = Math.floor(Math.random() * branches);
-    const onBranch = Math.random() < 0.78;
-    const ang = onBranch ? a0 + (b / branches) * Math.PI * 2 + gauss() * 0.07 : Math.random() * Math.PI * 2;
-    const h = h0 + u * tierH * 0.5;
-    const brLen = 0.80 + 0.22 * (((b * 37 + tier * 17) % 9) / 9);
-    const rT = coneR(h) * brLen * (0.94 + 0.08 * Math.random());
-    const droop = (0.42 + 0.58 * (1 - h)) * (0.82 + 0.3 * (((b * 23 + tier * 11) % 5) / 5));
-    const r = rT * (0.05 + 0.98 * u);
-    const y = baseY + H * (h0 + tierH * 0.42) - droop * u * u + gauss() * 0.24 * (0.3 + 0.75 * u);
-    const fz = extraFuzz || 0;
-    const rr = Math.max(0, r + gauss() * (0.14 + 0.30 * u) + fz);
-    return { x: Math.cos(ang) * rr, y, z: Math.sin(ang) * rr, u, h: h0 };
-  };
-
-  // —— 1. 针叶主体
-  const foliageCount = Math.round(total * 0.72);
-  for (let k = 0; k < foliageCount; k++) {
-    const tier = pickTier();
-    const u = Math.pow(Math.random(), 0.85);
-    const bp = branchPoint(tier, u, 0);
-    const t = clamp(0.08 + 0.90 * Math.pow(u, 1.15) + gauss() * 0.04, 0, 1);
-    push(bp.x, bp.y, bp.z, t, KIND_FOLIAGE, 0.14 + Math.random() * 0.22, bp.h + 0.04 + u * 0.03);
+  // —— 1. 细小针叶星尘
+  const dustCount = Math.round(total * 0.52);
+  for (let k = 0; k < dustCount; k++) {
+    const bp = sampleBranch();
+    const t = clamp(0.06 + 0.88 * Math.pow(bp.u, 1.15) + gauss() * 0.06, 0, 1);
+    push(bp.x, bp.y, bp.z, t, KIND_FOLIAGE, 0.028 + Math.random() * 0.05, bp.h + 0.02);
   }
 
-  // —— 2. 树顶收尖
-  for (let k = 0; k < Math.round(total * 0.015); k++) {
-    const f = Math.random();
-    const y = baseY + H * (0.9 + 0.095 * f);
-    const rad = (1 - f) * 0.75 * Math.random();
-    const a = Math.random() * Math.PI * 2;
-    push(Math.cos(a) * rad, y, Math.sin(a) * rad, 0.55 + 0.45 * f, KIND_FOLIAGE, 0.14 + Math.random() * 0.16, 0.95);
+  // —— 2. 径向针叶光划
+  const streakCount = Math.round(total * 0.18);
+  for (let k = 0; k < streakCount; k++) {
+    const bp = sampleBranch();
+    const t = clamp(0.30 + 0.70 * bp.u + gauss() * 0.1, 0, 1);
+    const big = Math.random() > 0.86;
+    push(bp.x, bp.y + 0.06, bp.z, t, KIND_STREAK, (big ? 0.75 : 0.28) + Math.random() * (big ? 0.65 : 0.42), bp.h + 0.02);
   }
 
-  // —— 3. 枝尖白霜
-  const frostCount = Math.round(total * 0.02);
+  // —— 3. 枝尖白霜星点
+  const frostCount = Math.round(total * 0.09);
   for (let k = 0; k < frostCount; k++) {
-    const tier = pickTier();
-    const u = 0.5 + Math.random() * 0.5;
-    const bp = branchPoint(tier, u, 0.05);
-    push(bp.x, bp.y, bp.z, 1, KIND_FOLIAGE, 0.14 + Math.random() * 0.15, bp.h + 0.05);
+    const bp = sampleBranch();
+    const h = bp.h;
+    const ang = Math.atan2(bp.z, bp.x);
+    const tip = coneR(h) * 0.98 * (0.88 + 0.16 * Math.random());
+    const rr = tip * (0.55 + 0.45 * Math.random());
+    push(Math.cos(ang) * rr, bp.y + 0.05, Math.sin(ang) * rr, 1, KIND_FROST, 0.06 + Math.random() * 0.10, h + 0.02);
   }
 
   // —— 4. 白色四芒星闪烁
-  const glintCount = Math.round(total * 0.010);
+  const glintCount = Math.round(total * 0.036);
   for (let k = 0; k < glintCount; k++) {
-    const tier = pickTier();
-    const u = 0.28 + Math.random() * 0.72;
-    const bp = branchPoint(tier, u, 0.15);
-    const big = Math.random() > 0.92;
-    push(bp.x, bp.y + 0.1, bp.z, 1, KIND_GLINT, (big ? 1.5 : 0.55) + Math.random() * (big ? 1.0 : 0.9), bp.h + 0.05);
+    const bp = sampleBranch();
+    const big = Math.random() > 0.88;
+    push(bp.x, bp.y + 0.1, bp.z, 1, KIND_GLINT, (big ? 1.25 : 0.42) + Math.random() * (big ? 1.2 : 0.62), bp.h + 0.02);
   }
 
-  // —— 5. 针叶高光短划
-  const streakCount = Math.round(total * 0.035);
-  for (let k = 0; k < streakCount; k++) {
-    const tier = pickTier();
-    const u = 0.22 + Math.random() * 0.78;
-    const bp = branchPoint(tier, u, 0.12);
-    push(bp.x, bp.y + 0.08, bp.z, 1, KIND_STREAK, 0.85 + Math.random() * 1.15, bp.h + 0.05);
+  // —— 5. 发光圆珠（视频里嵌在树里的白色光球）
+  const pearlCount = Math.round(total * 0.030);
+  for (let k = 0; k < pearlCount; k++) {
+    const bp = sampleBranch();
+    const big = Math.random() > 0.82;
+    push(bp.x, bp.y + 0.05, bp.z, 1, KIND_PEARL, (big ? 0.40 : 0.10) + Math.random() * (big ? 0.22 : 0.16), bp.h + 0.02);
   }
 
-  // —— 6. 柔光星点
-  const beadCount = Math.round(total * 0.028);
-  for (let k = 0; k < beadCount; k++) {
-    const tier = pickTier();
-    const u = 0.15 + Math.random() * 0.85;
-    const bp = branchPoint(tier, u, 0.05);
-    push(bp.x, bp.y + 0.06, bp.z, 1, KIND_PEARL, 0.12 + Math.random() * 0.26, bp.h + 0.04);
-  }
-
-  // —— 7. 树心深玫光
+  // —— 6. 树心深玫光
   const coreCount = Math.round(total * 0.025);
   for (let k = 0; k < coreCount; k++) {
     const h = 1 - Math.sqrt(Math.random());
     const y = baseY + H * h * 0.95;
     const rad = Math.sqrt(Math.random()) * R * (1 - h) * 0.5;
-    const a = Math.random() * Math.PI * 2;
-    push(Math.cos(a) * rad, y, Math.sin(a) * rad, 0, KIND_CORE, 0.7 + Math.random() * 0.8, h);
+    const a = Math.random() * TAU;
+    push(Math.cos(a) * rad, y, Math.sin(a) * rad, 0, KIND_CORE, 0.6 + Math.random() * 0.6, h);
   }
 
-  // —— 8. 地面星尘涟漪
-  const groundCount = Math.round(total * 0.05);
+  // —— 7. 地面星尘涟漪
+  const groundCount = Math.round(total * 0.06);
   for (let k = 0; k < groundCount; k++) {
-    const rad = 1.5 + 12 * Math.sqrt(Math.random());
-    const a = Math.random() * Math.PI * 2;
-    push(Math.cos(a) * rad, baseY - 0.8 + gauss() * 0.08, Math.sin(a) * rad, rad / 13, KIND_GROUND, 0.12 + Math.random() * 0.16, 0);
+    const rad = 1.5 + 11 * Math.sqrt(Math.random());
+    const a = Math.random() * TAU;
+    push(Math.cos(a) * rad, baseY - 0.85 + gauss() * 0.07, Math.sin(a) * rad, rad / 12, KIND_GROUND, 0.07 + Math.random() * 0.10, 0);
   }
 
-  // —— 9. 树下双层同心星光环
+  // —— 8. 树下双层同心星光环
   const ringCount = Math.round(total * 0.03);
   for (let k = 0; k < ringCount; k++) {
-    const a = (k / ringCount) * Math.PI * 2 + Math.random() * 0.05;
+    const a = (k / ringCount) * TAU + Math.random() * 0.05;
     const isOuter = k % 2 === 0;
-    const rad = R * (isOuter ? 1.18 : 0.96) + (Math.random() - 0.5) * 0.18;
-    push(Math.cos(a) * rad, baseY - 0.72 + gauss() * 0.04, Math.sin(a) * rad, 1, KIND_PEARL, 0.10 + Math.random() * 0.06, 0.02);
+    const rad = R * (isOuter ? 1.30 : 1.06) + (Math.random() - 0.5) * 0.16;
+    push(Math.cos(a) * rad, baseY - 0.78 + gauss() * 0.035, Math.sin(a) * rad, 1, KIND_PEARL, 0.06 + Math.random() * 0.05, 0.02);
   }
 
   const geo = new THREE.BufferGeometry();
@@ -4397,7 +4388,7 @@ function buildTree(th) {
     uTime: { value: 0 },
     uMorph: { value: state.mode === 'TREE' ? 1 : 0 },
     uSizeScale: { value: 1000 },
-    uBrightness: { value: 0.42 },
+    uBrightness: { value: 1.0 },
     uInner: { value: new THREE.Color(th.treeInner) },
     uOuter: { value: new THREE.Color(th.treeOuter) },
     uTip: { value: new THREE.Color(th.treeTip) },
@@ -4435,8 +4426,8 @@ function buildTreeAura(th) {
     transparent: true, depthWrite: false, depthTest: false,
     blending: THREE.AdditiveBlending, opacity: 0,
   }));
-  treeAura.position.set(0, 1.2, 0);
-  treeAura.scale.set(30, 28, 1);
+  treeAura.position.set(0, 1.6, 0);
+  treeAura.scale.set(24, 24, 1);
   treeAura.renderOrder = -1;
   mainGroup.add(treeAura);
 }
@@ -4787,8 +4778,8 @@ function renderFrame() {
    6.5 树下的礼物盒（丝绒盒体 + 金属缎带 + 蝴蝶结）
    ============================================================ */
 const GIFT_PALETTE = [
-  [0xc2457a, 0xffe1ef], [0xf3d7e6, 0xd98ab0], [0x8e3b6e, 0xffd6ea],
-  [0xffe8f3, 0xe0a4c4], [0xd9608e, 0xfff0f6], [0x6e2a55, 0xffd0e8],
+  [0xbb2f6b, 0xffd6e8], [0xf0c6db, 0xcf669a], [0x86295a, 0xffc2e0],
+  [0xffd0e4, 0xd680ac], [0xd14680, 0xfff0f7],
 ];
 
 let giftGeoBody = null, giftGeoBand = null, giftGeoLoop = null, giftGeoKnot = null;
@@ -4830,8 +4821,8 @@ function buildGifts() {
   const H = CUSTOM.treeHeight;
   const R = CUSTOM.treeRadius;
   const baseY = -H / 2;
-  const footCount = 8;      // 树脚一圈大礼物
-  const branchCount = 5;    // 镶嵌在枝条外沿的小礼物
+  const footCount = 5;      // 树脚一圈礼物（参考视频：树脚少量礼盒，去掉枝头小方块塑料感）
+  const branchCount = 0;    // 不再往枝头挂小方块
   const total = footCount + branchCount;
 
   for (let i = 0; i < total; i++) {
@@ -4842,7 +4833,7 @@ function buildGifts() {
       angle = (i / footCount) * Math.PI * 2 + Math.random() * 0.45;
       r = R * (0.93 + Math.random() * 0.14);
       y = baseY - 0.74 + Math.random() * 0.04;
-      size = 0.78 + Math.random() * 0.56;
+      size = 0.74 + Math.random() * 0.44;
       height = size * (0.72 + Math.random() * 0.35);
     } else {
       const bi = i - footCount;
@@ -5242,7 +5233,7 @@ function updatePhotos(dt) {
     if (isFocus) targetScale = item.focusScale;
     else if (state.mode === 'SCATTER') targetScale = 2.0;
     else if (state.mode === 'FOCUS') targetScale = 0.8;
-    else targetScale = item.kind === 'placeholder' ? 1.1 : 0.9;   // 占位卡大一点，让人看清“点这里放照片”
+    else targetScale = item.kind === 'placeholder' ? 0.9 : 0.9;   // 占位卡大一点，让人看清“点这里放照片”
 
     const s = lerp(item.group.scale.x, targetScale, damp(5, dt));
     item.group.scale.setScalar(isFocus ? s : s * (1 - 0.6 * (burstState.out || 0)));
@@ -5271,9 +5262,7 @@ function clearPlaceholders() {
 
 function addPlaceholders() {
   if (photos.length) return;
-  for (let i = 0; i < 3; i++) {
-    createPhotoItem(makePolaroidTexture(null, CUSTOM.photoCaption), 'placeholder');
-  }
+  createPhotoItem(makePolaroidTexture(null, CUSTOM.photoCaption), 'placeholder');
 }
 
 function persistPhotos() {
@@ -5898,7 +5887,9 @@ function updateCrystals(dt, t) {
    5.7 光带绕枝 + 树顶爱心（参考视频 windRibbon / lightHeart / pulseHeart）
    ============================================================ */
 let ribbonGroup = null, ribbonMesh = null, ribbonMat = null;
+let ribbonSparkMesh = null, ribbonSparkMat = null;
 let heartMesh = null, heartMat = null, heartHalo = null;
+let heartSparkMesh = null, heartSparkMat = null;
 let ribbonT = -1, ribbonProgress = 0, heartProgress = 0;
 let ribbonHeartY = 0;
 
@@ -5927,29 +5918,64 @@ const RIBBON_FRAG = /* glsl */`
   void main() {
     float reveal = 1.0;
     if (uProgress < 0.999) {
-      reveal = 1.0 - smoothstep(uProgress - 0.03, uProgress, vT);
+      reveal = 1.0 - smoothstep(uProgress - 0.02, uProgress, vT);
       if (reveal < 0.004) discard;
     }
     vec3 V = normalize(cameraPosition - vW);
     float face = abs(dot(normalize(vN), V));
-    float core = pow(face, 2.4);
-    // 沿光带流动的亮纹
-    float flow = 0.70 + 0.30 * sin(uTime * 2.6 - vT * 46.0);
-    // 生长头部的亮点
-    float head = (uProgress < 0.999) ? exp(-pow((vT - uProgress) * 55.0, 2.0)) : 0.0;
-    vec3 col = mix(uColor * 0.85, vec3(1.0, 0.95, 0.99), 0.65 * core) * (0.70 + 1.65 * core) * flow;
-    col += vec3(1.0, 0.92, 0.97) * head * 2.6;
-    float a = uOpacity * (0.20 + 0.90 * core) * reveal;
+    float core = pow(face, 1.6);
+    // 丝线亮度沿路轻微起伏，不是均匀的塑料管
+    float fuzz = 0.74 + 0.26 * sin(vT * 83.0 + 1.7) * sin(vT * 31.0 + 0.4);
+    float flow = 0.66 + 0.34 * sin(uTime * 2.4 - vT * 52.0);
+    float head = (uProgress < 0.999) ? exp(-pow((vT - uProgress) * 50.0, 2.0)) : 0.0;
+    vec3 col = mix(uColor * 0.9, vec3(1.0, 0.96, 1.0), 0.72 * core) * (0.55 + 1.9 * core) * flow;
+    col += vec3(1.0, 0.93, 0.98) * head * 3.2;
+    float a = uOpacity * (0.16 + 0.84 * core) * reveal * fuzz;
     a = clamp(a + head * uOpacity * 0.9 * reveal, 0.0, 1.0);
     if (a < 0.004) discard;
     gl_FragColor = vec4(col, a);
   }
 `;
 
-function makeTubeFromCurve(points, radius, radialSeg, closed) {
-  const curve = new THREE.CatmullRomCurve3(points, closed, 'centripetal', 0.5);
-  const tubular = Math.max(96, Math.round(points.length * 1.4));
-  const geo = new THREE.TubeGeometry(curve, tubular, radius, radialSeg, closed);
+const RIBBON_SPARK_VERT = /* glsl */`
+  uniform float uTime;
+  uniform float uSizeScale;
+  uniform float uProgress;
+  attribute float aT;
+  attribute float aSize;
+  attribute float aSeed;
+  varying float vAlpha;
+  void main() {
+    vec4 mv = modelViewMatrix * vec4(position, 1.0);
+    gl_Position = projectionMatrix * mv;
+    float reveal = (uProgress >= 0.999) ? 1.0 : step(aT, uProgress);
+    float tw = pow(0.5 + 0.5 * sin(uTime * (2.6 + aSeed * 3.0) + aSeed * 80.0), 2.2);
+    gl_PointSize = min(aSize * (0.35 + 1.0 * tw) * uSizeScale / max(1.0, -mv.z), 90.0);
+    vAlpha = reveal * (0.20 + 0.92 * tw);
+  }
+`;
+
+const RIBBON_SPARK_FRAG = /* glsl */`
+  uniform vec3 uColor;
+  uniform float uOpacity;
+  varying float vAlpha;
+  void main() {
+    vec2 p = gl_PointCoord - 0.5;
+    float d = length(p);
+    if (d > 0.5) discard;
+    float core = exp(-d * d * 95.0);
+    float rays = exp(-abs(p.x) * 86.0) * exp(-abs(p.y) * 5.5)
+               + exp(-abs(p.y) * 86.0) * exp(-abs(p.x) * 5.5);
+    float a = (core + rays * 0.55) * smoothstep(0.5, 0.3, d) * vAlpha * uOpacity;
+    if (a < 0.004) discard;
+    vec3 col = mix(uColor, vec3(1.0, 0.96, 1.0), 0.65) * 2.1;
+    gl_FragColor = vec4(col * a, 1.0);
+  }
+`;
+
+function makeTubeFromCurve(curve, radius, radialSeg) {
+  const tubular = Math.max(120, Math.round(curve.points.length * 1.6));
+  const geo = new THREE.TubeGeometry(curve, tubular, radius, radialSeg, curve.closed);
   const posCount = geo.attributes.position.count;
   const aT = new Float32Array(posCount);
   const ring = radialSeg + 1;
@@ -5957,6 +5983,24 @@ function makeTubeFromCurve(points, radius, radialSeg, closed) {
     aT[i] = Math.min(1, Math.floor(i / ring) / tubular);
   }
   geo.setAttribute('aT', new THREE.BufferAttribute(aT, 1));
+  return geo;
+}
+
+function makeRibbonSparkGeometry(curve, count, sizeMin, sizeMax) {
+  const pos = [], aT = [], size = [], seed = [];
+  for (let i = 0; i < count; i++) {
+    const t = Math.min(1, (i + Math.random() * 0.7) / count);
+    const pt = curve.getPointAt(curve.closed && t >= 1 ? 0.9999 : t);
+    pos.push(pt.x, pt.y, pt.z);
+    aT.push(t);
+    size.push(sizeMin + Math.random() * (sizeMax - sizeMin));
+    seed.push(Math.random());
+  }
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+  geo.setAttribute('aT', new THREE.Float32BufferAttribute(aT, 1));
+  geo.setAttribute('aSize', new THREE.Float32BufferAttribute(size, 1));
+  geo.setAttribute('aSeed', new THREE.Float32BufferAttribute(seed, 1));
   return geo;
 }
 
@@ -5976,6 +6020,22 @@ function makeRibbonMaterial(th) {
   });
 }
 
+function makeRibbonSparkMaterial(th) {
+  return new THREE.ShaderMaterial({
+    uniforms: {
+      uColor: { value: new THREE.Color(th.ribbon) },
+      uTime: { value: 0 },
+      uProgress: { value: 0 },
+      uOpacity: { value: 0 },
+      uSizeScale: { value: 800 },
+    },
+    vertexShader: RIBBON_SPARK_VERT,
+    fragmentShader: RIBBON_SPARK_FRAG,
+    transparent: true, depthWrite: false,
+    blending: THREE.AdditiveBlending,
+  });
+}
+
 function buildRibbon(th) {
   ribbonGroup = new THREE.Group();
   mainGroup.add(ribbonGroup);
@@ -5983,9 +6043,9 @@ function buildRibbon(th) {
   const R = CUSTOM.treeRadius;
   const baseY = -H / 2;
 
-  // 螺旋光带：从树脚绕树而上（约 3 圈）
+  // 螺旋光带：从树脚绕树而上（约 4 圈）
   const pts = [];
-  const TURNS = 4.2;
+  const TURNS = 4.0;
   const N = 240;
   const startAngle = Math.PI * 0.12;
   for (let i = 0; i <= N; i++) {
@@ -5994,7 +6054,7 @@ function buildRibbon(th) {
     const rr = R * Math.pow(1 - h, 0.88) + 0.55;
     const wob = 0.08 + 0.05 * Math.sin(u * 23.0 + 1.1);
     const a = startAngle + u * TURNS * Math.PI * 2;
-    const r = rr * 0.93 + wob;
+    const r = rr * 0.88 + wob;
     const y = baseY + H * h + 0.26 * Math.sin(u * 26.0 + 0.4);
     pts.push(new THREE.Vector3(Math.cos(a) * r, y, Math.sin(a) * r));
   }
@@ -6003,13 +6063,21 @@ function buildRibbon(th) {
   pts.push(new THREE.Vector3(0.34, ribbonHeartY - 0.15, 0.1));
   pts.push(new THREE.Vector3(0.06, ribbonHeartY + 0.35, 0.02));
   pts.push(new THREE.Vector3(0, ribbonHeartY + 0.58, 0));
+  const spiralCurve = new THREE.CatmullRomCurve3(pts, false, 'centripetal', 0.5);
 
   ribbonMat = makeRibbonMaterial(th);
-  ribbonMesh = new THREE.Mesh(makeTubeFromCurve(pts, 0.072, 6, false), ribbonMat);
+  ribbonMesh = new THREE.Mesh(makeTubeFromCurve(spiralCurve, 0.058, 6), ribbonMat);
   ribbonMesh.frustumCulled = false;
   ribbonMesh.visible = false;
   ribbonMesh.renderOrder = 5;
   ribbonGroup.add(ribbonMesh);
+
+  ribbonSparkMat = makeRibbonSparkMaterial(th);
+  ribbonSparkMesh = new THREE.Points(makeRibbonSparkGeometry(spiralCurve, 150, 0.16, 0.5), ribbonSparkMat);
+  ribbonSparkMesh.frustumCulled = false;
+  ribbonSparkMesh.visible = false;
+  ribbonSparkMesh.renderOrder = 6;
+  ribbonGroup.add(ribbonSparkMesh);
 
   // 树顶爱心光带（从底尖向两侧画完）
   const HP = [];
@@ -6021,13 +6089,21 @@ function buildRibbon(th) {
     const y = 13 * Math.cos(t) - 5 * Math.cos(2 * t) - 2 * Math.cos(3 * t) - Math.cos(4 * t);
     HP.push(new THREE.Vector3(x * HS, (y + 17) * HS, 0));
   }
+  const heartCurve = new THREE.CatmullRomCurve3(HP, true, 'centripetal', 0.5);
   heartMat = makeRibbonMaterial(th);
-  heartMesh = new THREE.Mesh(makeTubeFromCurve(HP, 0.095, 6, true), heartMat);
+  heartMesh = new THREE.Mesh(makeTubeFromCurve(heartCurve, 0.062, 6), heartMat);
   heartMesh.frustumCulled = false;
   heartMesh.visible = false;
   heartMesh.position.set(0, ribbonHeartY + 0.58, 0);
   heartMesh.renderOrder = 6;
   ribbonGroup.add(heartMesh);
+
+  heartSparkMat = makeRibbonSparkMaterial(th);
+  heartSparkMesh = new THREE.Points(makeRibbonSparkGeometry(heartCurve, 80, 0.18, 0.55), heartSparkMat);
+  heartSparkMesh.frustumCulled = false;
+  heartSparkMesh.visible = false;
+  heartSparkMesh.renderOrder = 7;
+  heartMesh.add(heartSparkMesh);
 
   heartHalo = new THREE.Sprite(new THREE.SpriteMaterial({
     map: makeGlowTexture(), color: th.ribbon,
@@ -6063,14 +6139,21 @@ function updateRibbon(dt) {
     }
   }
 
+  const scale = treeUniforms ? treeUniforms.uSizeScale.value : 800;
   ribbonMesh.visible = op > 0.004 && ribbonProgress > 0.001;
+  ribbonSparkMesh.visible = ribbonMesh.visible;
   if (ribbonMesh.visible) {
     ribbonMat.uniforms.uTime.value = elapsed;
     ribbonMat.uniforms.uProgress.value = ribbonProgress;
     ribbonMat.uniforms.uOpacity.value = op;
+    ribbonSparkMat.uniforms.uTime.value = elapsed;
+    ribbonSparkMat.uniforms.uProgress.value = ribbonProgress;
+    ribbonSparkMat.uniforms.uOpacity.value = op;
+    ribbonSparkMat.uniforms.uSizeScale.value = scale;
   }
   const hVisible = op > 0.004 && heartProgress > 0.001;
   heartMesh.visible = hVisible;
+  heartSparkMesh.visible = hVisible;
   if (hVisible) {
     heartMesh.quaternion.copy(camera.quaternion);
     const beat = 1 + 0.065 * Math.sin(elapsed * 2.6) * heartProgress;
@@ -6078,13 +6161,17 @@ function updateRibbon(dt) {
     heartMat.uniforms.uTime.value = elapsed;
     heartMat.uniforms.uProgress.value = heartProgress;
     heartMat.uniforms.uOpacity.value = op;
+    heartSparkMat.uniforms.uTime.value = elapsed;
+    heartSparkMat.uniforms.uProgress.value = heartProgress;
+    heartSparkMat.uniforms.uOpacity.value = op;
+    heartSparkMat.uniforms.uSizeScale.value = scale;
   }
   if (heartHalo) {
     heartHalo.visible = hVisible && heartProgress > 0.25;
     if (heartHalo.visible) {
       const beat = 1 + 0.08 * Math.sin(elapsed * 2.6);
-      heartHalo.material.opacity = op * heartProgress * (0.42 + 0.14 * Math.sin(elapsed * 2.6));
-      heartHalo.scale.setScalar(5.6 * beat * (0.7 + 0.3 * heartProgress));
+      heartHalo.material.opacity = op * heartProgress * (0.24 + 0.08 * Math.sin(elapsed * 2.6));
+      heartHalo.scale.setScalar(4.8 * beat * (0.7 + 0.3 * heartProgress));
     }
   }
 }
@@ -6291,18 +6378,18 @@ function updateTree(dt) {
   if (treeAura) {
     const pulse = 1 + 0.05 * Math.sin(t * 1.1);
     const k = appearRaw * (1 - Math.min(1, bOut * 1.5));
-    treeAura.material.opacity = (0.23 + 0.09 * bCharge) * k * pulse;
+    treeAura.material.opacity = (0.10 + 0.05 * bCharge) * k * pulse;
     const sc = (0.7 + 0.3 * appearRaw) * pulse;
-    treeAura.scale.set(30 * sc, 28 * sc, 1);
+    treeAura.scale.set(24 * sc, 24 * sc, 1);
   }
   if (starSprite) {
     const pulse = 1 + 0.08 * Math.sin(t * 2.2);
-    starSprite.scale.setScalar(5.8 * pulse * (0.15 + 0.85 * appearStar) * (1 + 0.35 * bCharge));
+    starSprite.scale.setScalar(5.2 * pulse * (0.15 + 0.85 * appearStar) * (1 + 0.35 * bCharge));
     starSprite.material.opacity = Math.min(1, (0.35 + 0.65 * appearStar) * (1 + 0.30 * bCharge)) * heartFade;
   }
   if (starHalo) {
     const pulse = 1 + 0.08 * Math.sin(t * 2.2);
-    starHalo.scale.setScalar(9.5 * pulse * (0.4 + 0.6 * appearStar) * (1 + 0.3 * bCharge));
+    starHalo.scale.setScalar(8.2 * pulse * (0.4 + 0.6 * appearStar) * (1 + 0.3 * bCharge));
     starHalo.material.opacity = Math.min(1, 0.30 * appearStar * (1 + 0.45 * bCharge));
   }
   if (starMesh) {
@@ -6420,7 +6507,9 @@ function setTheme(key, opts = {}) {
     if (treeAura) treeAura.material.color.setHex(th.treeOuter);
     for (const ring of burstRings) ring.mat.uniforms.uColor.value.setHex(th.burst);
     if (ribbonMat) ribbonMat.uniforms.uColor.value.setHex(th.ribbon);
+    if (ribbonSparkMat) ribbonSparkMat.uniforms.uColor.value.setHex(th.ribbon);
     if (heartMat) heartMat.uniforms.uColor.value.setHex(th.ribbon);
+    if (heartSparkMat) heartSparkMat.uniforms.uColor.value.setHex(th.ribbon);
     if (heartHalo) heartHalo.material.color.setHex(th.ribbon);
     if (starSprite) {
       starSprite.material.map = makeStarTexture(th.starPoints);
