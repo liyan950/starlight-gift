@@ -2773,7 +2773,7 @@ const THEMES = {
     spotMain: 0xffcc66, spotBack: 0x5588ff,
     cssAccent: '#e6c15a', cssGlow: 'rgba(252,238,167,.55)',
     titleTop: '#ffffff', titleBottom: '#eebb66',
-    petal: 0xffd08a, burst: 0xffe6b8,
+    crystal: 0xffc97e, burst: 0xffe6b8,
   },
   rose: {
     key: 'rose', primary: 0xffc7b0, bg: 0x120614, fog: 0x120614,
@@ -2784,7 +2784,7 @@ const THEMES = {
     spotMain: 0xffb3cc, spotBack: 0x9966ff,
     cssAccent: '#ffacc7', cssGlow: 'rgba(255,182,205,.6)',
     titleTop: '#ffffff', titleBottom: '#ff9ebb',
-    petal: 0xff9dbb, burst: 0xffc6da,
+    crystal: 0xff94bd, burst: 0xffc6da,
   },
   ice: {
     key: 'ice', primary: 0xe8eef8, bg: 0x040b18, fog: 0x040b18,
@@ -2795,7 +2795,7 @@ const THEMES = {
     spotMain: 0xcfe6ff, spotBack: 0x6688ff,
     cssAccent: '#dce8ff', cssGlow: 'rgba(207,230,255,.55)',
     titleTop: '#ffffff', titleBottom: '#a9cdff',
-    petal: 0xb9d6ff, burst: 0xdbeeff,
+    crystal: 0x8fc4ff, burst: 0xdbeeff,
   },
 };
 
@@ -3651,6 +3651,7 @@ const TREE_VERT = /* glsl */`
   uniform float uBurst;
   uniform float uCharge;
   uniform float uBurstGlow;
+  uniform float uCrystal;
 
   attribute vec3 aScatter;
   attribute float aTone;
@@ -3732,6 +3733,21 @@ const TREE_VERT = /* glsl */`
       float wave = 0.35 + 0.65 * pow(0.5 + 0.5 * sin(r * 1.1 - uTime * 1.6), 3.0);
       col = uGround;
       alpha = 0.55 * wave * tw * m;
+    }
+
+    // 水晶态：整树更透亮、枝尖星芒更璀璨
+    if (uCrystal > 0.0001) {
+      if (aKind < 0.5) {
+        alpha *= 1.0 + 0.11 * uCrystal;
+        size *= 1.0 + 0.09 * uCrystal;
+      } else if (aKind < 1.5) {
+        col *= 1.0 + 0.70 * uCrystal;
+        alpha = min(1.0, alpha * (1.0 + 0.36 * uCrystal));
+        size *= 1.0 + 0.34 * uCrystal;
+      } else if (aKind < 2.5) {
+        col *= 1.0 + 0.16 * uCrystal;
+        alpha = min(1.0, alpha * (1.0 + 0.12 * uCrystal));
+      }
     }
 
     if (aKind < 0.5 || aKind > 2.5) alpha *= mix(0.75, 1.0, m);
@@ -4142,7 +4158,8 @@ function initThree() {
   buildBells();
   buildGifts();
   buildBurst();
-  buildPetals();
+  buildCrystals();
+  buildCrystalTree();
 
   initPost();
   resize();
@@ -4386,6 +4403,7 @@ function buildTree(th) {
     uBurst: { value: 0 },
     uCharge: { value: 0 },
     uBurstGlow: { value: 0 },
+    uCrystal: { value: 0 },
   };
 
   const mat = new THREE.ShaderMaterial({
@@ -5592,7 +5610,9 @@ const BURST = {
 const burstState = { active: false, pending: false, t: 0, out: 0, charge: 0, glow: 0, flash: 0, shake: 0, autoDone: false };
 let pendingAutoBurst = false;
 let burstGroup = null, burstRings = [], burstCore = null, burstRays = null;
-let petalsMesh = null, petalStates = [], petalMat = null;
+let shardMesh = null, shardStates = [], shardMat = null;
+let crystalTreeMesh = null, crystalTreeMat = null;
+let crystalSeen = false, crystalK = 0;
 let baseFov = 42;
 let _bpos = null;
 
@@ -5618,42 +5638,121 @@ const RING_FRAG = /* glsl */`
   }
 `;
 
-function makePetalTexture() {
-  const c = document.createElement('canvas');
-  c.width = c.height = 128;
-  const ctx = c.getContext('2d');
-  const grad = ctx.createLinearGradient(64, 122, 64, 6);
-  grad.addColorStop(0, 'rgba(255,255,255,0.38)');
-  grad.addColorStop(0.45, 'rgba(255,255,255,0.86)');
-  grad.addColorStop(1, 'rgba(255,255,255,0.98)');
-  ctx.fillStyle = grad;
-  ctx.beginPath();
-  ctx.moveTo(64, 122);
-  ctx.bezierCurveTo(4, 96, 6, 34, 64, 6);
-  ctx.bezierCurveTo(122, 34, 124, 96, 64, 122);
-  ctx.closePath();
-  ctx.fill();
-  ctx.strokeStyle = 'rgba(255,255,255,0.95)';
-  ctx.lineWidth = 3.2;
-  ctx.stroke();
-  ctx.strokeStyle = 'rgba(150,185,230,0.55)';
-  ctx.lineWidth = 2.2;
-  ctx.beginPath();
-  ctx.moveTo(64, 118);
-  ctx.lineTo(64, 12);
-  ctx.stroke();
-  ctx.lineWidth = 1.2;
-  for (const k of [0.25, 0.45, 0.65]) {
-    ctx.beginPath();
-    ctx.moveTo(64, 118 - k * 100);
-    ctx.quadraticCurveTo(38, 96 - k * 86, 30, 70 - k * 68);
-    ctx.moveTo(64, 118 - k * 100);
-    ctx.quadraticCurveTo(90, 96 - k * 86, 98, 70 - k * 68);
-    ctx.stroke();
+/* 碎晶：扁平带中脊的多面晶体，切面明暗分明、棱边高光，不是花瓣 */
+const CRYSTAL_VERT = /* glsl */`
+  uniform float uTime;
+  uniform float uSpin;
+  uniform float uK;
+  attribute float aSeed;
+  attribute float aTint;
+  varying vec3 vN;
+  varying vec3 vW;
+  varying vec3 vTint;
+  varying float vSeed;
+
+  void main() {
+    vec3 p = position;
+    vec3 n = normal;
+    // 绕长轴自旋，让切面不断反光
+    float ang = uSpin * (uTime * (0.35 + aSeed * 0.8) + aSeed * 6.283);
+    float ca = cos(ang);
+    float sa = sin(ang);
+    p.xz = mat2(ca, -sa, sa, ca) * p.xz;
+    n.xz = mat2(ca, -sa, sa, ca) * n.xz;
+    p *= 0.45 + 0.55 * uK;
+
+    mat4 im = instanceMatrix;
+    vec4 wp = modelMatrix * im * vec4(p, 1.0);
+    vW = wp.xyz;
+    mat3 m3 = mat3(im);
+    vec3 sc = vec3(dot(m3[0], m3[0]), dot(m3[1], m3[1]), dot(m3[2], m3[2]));
+    vec3 nW = mat3(modelMatrix) * (m3 * (n / sc));
+    vN = normalize(nW);
+    vTint = vec3(aTint, fract(aSeed * 7.0), fract(aSeed * 13.0));
+    vSeed = aSeed;
+    gl_Position = projectionMatrix * viewMatrix * wp;
   }
-  const tex = new THREE.CanvasTexture(c);
-  tex.colorSpace = THREE.SRGBColorSpace;
-  return tex;
+`;
+
+const CRYSTAL_FRAG = /* glsl */`
+  uniform vec3 uColor;
+  uniform float uOpacity;
+  uniform float uTime;
+  uniform float uGlow;
+  varying vec3 vN;
+  varying vec3 vW;
+  varying vec3 vTint;
+  varying float vSeed;
+
+  void main() {
+    vec3 N = normalize(vN);
+    if (!gl_FrontFacing) N = -N;
+    vec3 V = normalize(cameraPosition - vW);
+    // 三盏虚拟方向光：切面明暗对比强烈，像水晶折光面
+    float d1 = max(dot(N, normalize(vec3(0.35, 0.75, 0.55))), 0.0);
+    float d2 = max(dot(N, normalize(vec3(-0.62, 0.22, 0.75))), 0.0);
+    float d3 = max(dot(N, normalize(vec3(0.12, -0.55, 0.82))), 0.0);
+    float facet = 0.10 + 0.80 * d1 + 0.50 * d2 + 0.30 * d3;
+    // 掠射角棱边发亮
+    float fres = pow(1.0 - clamp(abs(dot(N, V)), 0.0, 1.0), 2.3);
+    float tw = 0.72 + 0.28 * sin(uTime * (1.5 + vTint.y * 2.2) + vSeed * 40.0);
+    vec3 base = uColor * (0.78 + 0.55 * vTint.x);
+    vec3 col = base * (0.28 + facet * 1.42) * tw;
+    col += vec3(0.85, 0.93, 1.0) * fres * (0.72 + 0.5 * uGlow);
+    // 镜面高光：偶尔闪出白亮切面（HDR 后会被泛光抓到）
+    float spec = pow(max(dot(reflect(-normalize(vec3(0.35, 0.75, 0.55)), N), V), 0.0), 18.0);
+    col += vec3(1.0) * spec * (1.05 + 0.65 * uGlow) * tw;
+    float a = clamp(0.40 + 0.62 * facet + 0.45 * fres, 0.0, 1.0) * uOpacity;
+    if (a < 0.004) discard;
+    gl_FragColor = vec4(col, a);
+  }
+`;
+
+function makeCrystalGeometry(count) {
+  // 扁平长菱形晶体：上下尖、腰部略宽、中间一条脊 → 8 个平面三角，棱线分明
+  const top = [0.03, 0.5, 0.0];
+  const bot = [-0.035, -0.5, 0.0];
+  const eq = [
+    [0.20, 0.05, 0.0],
+    [0.0, 0.05, 0.08],
+    [-0.20, 0.05, 0.0],
+    [0.0, 0.05, -0.08],
+  ];
+  const pos = [];
+  const push = (a, b, c) => { pos.push(a[0], a[1], a[2], b[0], b[1], b[2], c[0], c[1], c[2]); };
+  for (let i = 0; i < 4; i++) {
+    const a = eq[i];
+    const b = eq[(i + 1) % 4];
+    push(top, a, b);
+    push(bot, b, a);
+  }
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+  geo.computeVertexNormals();
+  const seeds = new Float32Array(count);
+  const tints = new Float32Array(count);
+  for (let i = 0; i < count; i++) { seeds[i] = Math.random(); tints[i] = Math.random(); }
+  geo.setAttribute('aSeed', new THREE.InstancedBufferAttribute(seeds, 1));
+  geo.setAttribute('aTint', new THREE.InstancedBufferAttribute(tints, 1));
+  return geo;
+}
+
+function makeCrystalMaterial(colorHex, opts = {}) {
+  return new THREE.ShaderMaterial({
+    uniforms: {
+      uTime: { value: 0 },
+      uSpin: { value: opts.spin != null ? opts.spin : 0.5 },
+      uK: { value: 1 },
+      uOpacity: { value: 0 },
+      uGlow: { value: opts.glow != null ? opts.glow : 0.6 },
+      uColor: { value: new THREE.Color(colorHex) },
+    },
+    vertexShader: CRYSTAL_VERT,
+    fragmentShader: CRYSTAL_FRAG,
+    transparent: true,
+    depthWrite: false,
+    side: THREE.DoubleSide,
+  });
 }
 
 function makeRaysTexture() {
@@ -5724,20 +5823,17 @@ function buildBurst() {
   scene.add(burstRays);
 }
 
-function buildPetals() {
-  const count = tier === 'high' ? 72 : tier === 'medium' ? 56 : 40;
+function buildCrystals() {
+  const count = tier === 'high' ? 86 : tier === 'medium' ? 68 : 50;
   const th = THEMES[CUSTOM.theme] || THEMES.ice;
-  petalMat = new THREE.MeshBasicMaterial({
-    map: makePetalTexture(),
-    color: th.petal,
-    transparent: true, depthWrite: false, side: THREE.DoubleSide, toneMapped: false, opacity: 0,
-  });
-  petalsMesh = new THREE.InstancedMesh(new THREE.PlaneGeometry(1, 1), petalMat, count);
-  petalsMesh.frustumCulled = false;
-  petalsMesh.visible = false;
-  petalsMesh.renderOrder = 7;
-  scene.add(petalsMesh);
-  petalStates = [];
+  shardMat = makeCrystalMaterial(th.crystal, { spin: 0.45, glow: 0.75 });
+  shardMat.uniforms.uK.value = 1.0;
+  shardMesh = new THREE.InstancedMesh(makeCrystalGeometry(count), shardMat, count);
+  shardMesh.frustumCulled = false;
+  shardMesh.visible = false;
+  shardMesh.renderOrder = 7;
+  scene.add(shardMesh);
+  shardStates = [];
   const H = CUSTOM.treeHeight;
   const R = CUSTOM.treeRadius;
   for (let i = 0; i < count; i++) {
@@ -5747,16 +5843,19 @@ function buildPetals() {
     const x = Math.cos(a) * r;
     const z = Math.sin(a) * r;
     const y = -H / 2 + H * h;
-    petalStates.push({
+    const len = 1.5 + Math.random() * 2.4;
+    shardStates.push({
       sx: x, sy: y, sz: z,
       dx: (x / (Math.hypot(x, z) + 0.001)) * (0.55 + Math.random() * 0.7) + (Math.random() - 0.5) * 0.6,
-      dy: 0.10 + Math.random() * 0.55,
+      dy: 0.10 + Math.random() * 0.5,
       dz: (z / (Math.hypot(x, z) + 0.001)) * (0.55 + Math.random() * 0.7) + (Math.random() - 0.5) * 0.6,
-      speed: 12 + Math.random() * 16,
-      size: 1.0 + Math.random() * 1.7,
-      rx: (Math.random() - 0.5) * 4.2,
-      ry: (Math.random() - 0.5) * 4.2,
-      rz: (Math.random() - 0.5) * 4.2,
+      speed: 12 + Math.random() * 15,
+      wx: len * (0.72 + Math.random() * 0.5),
+      wy: len,
+      wz: len * (0.72 + Math.random() * 0.45),
+      rx: (Math.random() - 0.5) * 4.0,
+      ry: (Math.random() - 0.5) * 4.0,
+      rz: (Math.random() - 0.5) * 4.0,
       rx0: Math.random() * 6.28, ry0: Math.random() * 6.28, rz0: Math.random() * 6.28,
       x, y, z, vx: 0, vy: 0, vz: 0,
       mat: new THREE.Matrix4(), q: new THREE.Quaternion(), e: new THREE.Euler(),
@@ -5765,8 +5864,8 @@ function buildPetals() {
   }
 }
 
-function resetPetals() {
-  for (const st of petalStates) {
+function resetCrystals() {
+  for (const st of shardStates) {
     st.x = st.sx; st.y = st.sy; st.z = st.sz;
     const l = Math.hypot(st.dx, st.dz) + 0.001;
     st.vx = (st.dx / l) * st.speed;
@@ -5775,20 +5874,25 @@ function resetPetals() {
   }
 }
 
-function updatePetals(dt, t) {
-  if (!petalsMesh) return;
-  if (!burstState.active) { petalsMesh.visible = false; return; }
-  petalsMesh.visible = true;
+function updateCrystals(dt, t) {
+  if (!shardMesh) return;
+  if (!burstState.active) {
+    shardMesh.visible = false;
+    if (shardMat) shardMat.uniforms.uOpacity.value = 0;
+    return;
+  }
+  shardMesh.visible = true;
   const gatherK = clamp((t - BURST.HOLD) / (BURST.END - BURST.HOLD), 0, 1);
-  const fadeIn = clamp((t - BURST.CHARGE) / 0.18, 0, 1);
-  const fadeOut = 1 - THREE.MathUtils.smoothstep(gatherK, 0.55, 1.0);
-  petalMat.opacity = fadeIn * fadeOut;
-  for (let i = 0; i < petalStates.length; i++) {
-    const st = petalStates[i];
+  const fadeIn = clamp((t - BURST.CHARGE) / 0.14, 0, 1);
+  const fadeOut = 1 - THREE.MathUtils.smoothstep(gatherK, 0.42, 0.88);
+  shardMat.uniforms.uOpacity.value = fadeIn * fadeOut;
+  shardMat.uniforms.uTime.value = elapsed;
+  for (let i = 0; i < shardStates.length; i++) {
+    const st = shardStates[i];
     if (t >= BURST.CHARGE) {
       if (gatherK < 0.001) {
-        const drag = Math.exp(-1.55 * dt);
-        st.vx *= drag; st.vy = st.vy * drag - 1.6 * dt; st.vz *= drag;
+        const drag = Math.exp(-1.4 * dt);
+        st.vx *= drag; st.vy = st.vy * drag - 1.3 * dt; st.vz *= drag;
         st.x += st.vx * dt; st.y += st.vy * dt; st.z += st.vz * dt;
       } else {
         const tx = Math.sin(st.sx * 0.3 + i) * 1.5;
@@ -5805,13 +5909,94 @@ function updatePetals(dt, t) {
     }
     st.e.set(st.rx0 + st.rx * t, st.ry0 + st.ry * t, st.rz0 + st.rz * t);
     st.q.setFromEuler(st.e);
-    const sc = st.size * clamp((t - BURST.CHARGE) / 0.2, 0, 1) * (1 - 0.78 * gatherK);
+    const sc = clamp((t - BURST.CHARGE) / 0.16, 0, 1) * (1 - 0.72 * gatherK);
     st.p.set(st.x, st.y, st.z);
-    st.s.set(sc, sc, sc);
+    st.s.set(st.wx * sc, st.wy * sc, st.wz * sc);
     st.mat.compose(st.p, st.q, st.s);
-    petalsMesh.setMatrixAt(i, st.mat);
+    shardMesh.setMatrixAt(i, st.mat);
   }
-  petalsMesh.instanceMatrix.needsUpdate = true;
+  shardMesh.instanceMatrix.needsUpdate = true;
+}
+
+/* 水晶圣诞树：星爆重组后，树身布满发光水晶片（常驻，直到重新散开） */
+function buildCrystalTree() {
+  const count = tier === 'high' ? 340 : tier === 'medium' ? 270 : 190;
+  const th = THEMES[CUSTOM.theme] || THEMES.ice;
+  crystalTreeMat = makeCrystalMaterial(th.crystal, { spin: 1.0, glow: 1.0 });
+  crystalTreeMat.uniforms.uK.value = 0;
+  crystalTreeMat.uniforms.uOpacity.value = 0;
+  crystalTreeMesh = new THREE.InstancedMesh(makeCrystalGeometry(count), crystalTreeMat, count);
+  crystalTreeMesh.frustumCulled = false;
+  crystalTreeMesh.visible = false;
+  crystalTreeMesh.renderOrder = 6;
+  scene.add(crystalTreeMesh);
+  const H = CUSTOM.treeHeight;
+  const R = CUSTOM.treeRadius;
+  const m = new THREE.Matrix4(), q = new THREE.Quaternion(), e = new THREE.Euler(), p = new THREE.Vector3(), s = new THREE.Vector3();
+  for (let i = 0; i < count; i++) {
+    const cls = Math.random();
+    let len, radF;
+    if (cls < 0.24) {            // 晶尘：贴着树轮廓外缘的细碎晶体
+      len = 0.24 + Math.random() * 0.32;
+      radF = 0.95 + Math.random() * 0.22;
+    } else if (cls < 0.74) {     // 小晶片
+      len = 0.52 + Math.random() * 0.5;
+      radF = 0.62 + Math.random() * 0.4;
+    } else if (cls < 0.92) {     // 中晶片
+      len = 1.05 + Math.random() * 0.55;
+      radF = 0.74 + Math.random() * 0.32;
+    } else {                     // 大晶簇
+      len = 1.75 + Math.random() * 0.9;
+      radF = 0.7 + Math.random() * 0.34;
+    }
+    const h = 0.015 + 0.93 * Math.pow(Math.random(), 1.18);
+    const coneR = R * Math.pow(1 - h, 1.05) + 0.4;
+    const a = Math.random() * Math.PI * 2;
+    const rad = coneR * radF;
+    p.set(Math.cos(a) * rad, -H / 2 + H * h, Math.sin(a) * rad);
+    // 晶片大致朝外、随机倾转，像从枝头长出的水晶
+    e.set((Math.random() - 0.5) * Math.PI * 1.5, a + (Math.random() - 0.5) * Math.PI * 1.2, (Math.random() - 0.5) * Math.PI * 1.5);
+    q.setFromEuler(e);
+    s.set(len * (0.8 + Math.random() * 0.5), len, len * (0.75 + Math.random() * 0.45));
+    m.compose(p, q, s);
+    crystalTreeMesh.setMatrixAt(i, m);
+  }
+  crystalTreeMesh.instanceMatrix.needsUpdate = true;
+}
+
+function updateCrystalTree(dt) {
+  // 目标：星爆未发生 0；发生过常驻 1；星爆中先快速隐去、在逆流重组末段重新长出来
+  let target = crystalSeen ? 1 : 0;
+  if (burstState.active) {
+    if (burstState.t < BURST.HOLD + 0.45) {
+      target = 0;
+    } else {
+      target = clamp((burstState.t - BURST.HOLD - 0.45) / (BURST.END - BURST.HOLD - 0.75), 0, 1);
+    }
+  }
+  crystalK += (target - crystalK) * damp(burstState.active ? 4.2 : 2.6, dt);
+  if (Math.abs(target - crystalK) < 0.002) crystalK = target;
+
+  // 树散开时水晶树跟着隐去
+  const treeVis = THREE.MathUtils.smoothstep(morph, 0.3, 0.9);
+  const k = crystalK * treeVis;
+
+  if (treeUniforms) treeUniforms.uCrystal.value = k;
+  if (crystalTreeMesh) {
+    const vis = k > 0.004;
+    crystalTreeMesh.visible = vis;
+    if (vis) {
+      crystalTreeMat.uniforms.uTime.value = elapsed;
+      crystalTreeMat.uniforms.uK.value = k;
+      crystalTreeMat.uniforms.uOpacity.value = 0.97 * k;
+    }
+  }
+  if (hasPost && finalMat && finalMat.uniforms) {
+    const b = burstState;
+    const burstMul = b.active ? 1 + 0.30 * b.charge + 0.70 * b.flash : 1;
+    finalMat.uniforms.uStrength.value = CUSTOM.bloom.strength * (1 + 0.13 * crystalK * treeVis) * burstMul;
+    finalMat.uniforms.uExposure.value = CUSTOM.bloom.exposure * (1 + 0.02 * crystalK * treeVis) * (b.active ? 1 + 0.07 * b.charge + 0.16 * b.flash : 1);
+  }
 }
 
 function updateBurst(dt) {
@@ -5828,7 +6013,7 @@ function updateBurst(dt) {
       treeUniforms.uCharge.value = 0;
       treeUniforms.uBurstGlow.value = 0;
     }
-    if (petalsMesh) petalsMesh.visible = false;
+    if (shardMesh) { shardMesh.visible = false; if (shardMat) shardMat.uniforms.uOpacity.value = 0; }
     burstState.out = 0; burstState.charge = 0; burstState.glow = 0; burstState.flash = 0; burstState.shake = 0;
     if (burstCore) burstCore.material.opacity = 0;
     if (burstRays) burstRays.material.opacity = 0;
@@ -5909,10 +6094,12 @@ function updateBurst(dt) {
     burstRays.material.rotation = (t < CHARGE ? 0.12 : 0.12 + 0.6 * (t - CHARGE));
   }
 
-  updatePetals(dt, t);
+  updateCrystals(dt, t);
 
   if (t >= END) {
     burstState.active = false;
+    crystalSeen = true;
+    if (shardMesh) shardMesh.visible = false;
     burstState.t = 0;
     burstState.out = 0; burstState.charge = 0; burstState.glow = 0; burstState.flash = 0; burstState.shake = 0;
     if (treeUniforms) { treeUniforms.uBurst.value = 0; treeUniforms.uCharge.value = 0; treeUniforms.uBurstGlow.value = 0; }
@@ -5978,7 +6165,7 @@ function startBurst() {
   burstState.active = true;
   burstState.pending = false;
   burstState.t = 0;
-  resetPetals();
+  resetCrystals();
   burstSound();
 }
 
@@ -6092,6 +6279,7 @@ function animate(now) {
   updateCamera(dt);
   updateTree(dt);
   updateBurst(dt);
+  updateCrystalTree(dt);
   updatePhotos(dt);
   updateSnow(dt);
   if (auroraUniforms) auroraUniforms.uTime.value = elapsed;
@@ -6145,7 +6333,8 @@ function setTheme(key, opts = {}) {
       treeUniforms.uGarlandRed.value.setHex(th.garlandRed);
       treeUniforms.uGround.value.setHex(th.ground);
     }
-    if (petalMat) petalMat.color.setHex(th.petal);
+    if (shardMat) shardMat.uniforms.uColor.value.setHex(th.crystal);
+    if (crystalTreeMat) crystalTreeMat.uniforms.uColor.value.setHex(th.crystal);
     for (const ring of burstRings) ring.mat.uniforms.uColor.value.setHex(th.burst);
     if (starSprite) {
       starSprite.material.map = makeStarTexture(th.starPoints);
@@ -7119,6 +7308,7 @@ function showFatal(err) {
 
 /* 调试 / 二次开发入口：控制台里可以直接用 window.STARLIGHT */
 window.STARLIGHT = { CUSTOM, THEMES, photos, state, setMode, focusPhoto, setTheme, addUserPhoto, layoutPhotos, toggleGestures, stopGestures, generateShareLink, triggerBurst, burstState,
+  crystalInfo: () => ({ k: crystalK, seen: crystalSeen, visible: crystalTreeMesh ? crystalTreeMesh.visible : false }),
   gestureInfo: () => ({ on: gestureLoopOn, ready: !!handLandmarker, active: gestureActive, frames: gestureFrames, hands: gestureLastHands }),
   shareUrl: () => buildShareUrl({}) };
 
