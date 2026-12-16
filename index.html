@@ -248,6 +248,10 @@ body.unwrapped .gesture-fab{opacity:1;pointer-events:auto}
   .envelope{padding:28px 20px 22px}
   .badge{font-size:9px;letter-spacing:.2em}
 }
+/* 星爆闪光层：覆盖在画布之上、UI 之下 */
+#burstFlash{position:fixed;inset:0;z-index:8;pointer-events:none;opacity:0;
+  background:radial-gradient(circle at 50% 50%, rgba(255,255,255,.96) 0%, rgba(214,236,255,.82) 20%, rgba(140,190,255,.32) 46%, rgba(0,0,0,0) 72%);
+  mix-blend-mode:screen;transition:opacity .08s linear}
 </style>
 <script>window.__DEPLOY_CONFIG__ = {"to":"笨笨","from":"尘尘","title":"Merry Christmas","msg":"你看，这棵由三千颗星尘汇聚的圣诞树，为你盛开，也为你化作星海。愿岁岁年年，万喜万般宜。","theme":"ice","photos":[],"shareBase":"https://liyan950.github.io/starlight-gift/"}; window.__GIFT_STORE_KEY__ = ["Z2l0aHViX3BhdF8xMUNFVDQ3RUkwMll4QmozSlBFQ0FMX0NP","SDJaUnFiYnF5RjVwYVRyR0RmUThSb0ozRFREU1JuV0JEWDM4","ZmFoY1NHTzdHVFA0TG9hOEk2cDFw"];</script>
 </head>
@@ -267,6 +271,7 @@ body.unwrapped .gesture-fab{opacity:1;pointer-events:auto}
 
 <!-- 3D 画布 -->
 <div id="stage"></div>
+<div id="burstFlash" aria-hidden="true"></div>
 
 <!-- 拆礼物封面：To 后面的名字可以点一下直接改 -->
 <div id="cover">
@@ -316,6 +321,7 @@ body.unwrapped .gesture-fab{opacity:1;pointer-events:auto}
     <div class="dock" id="dock">
       <button data-mode="TREE" class="active">🎄 圣诞树</button>
       <button data-mode="SCATTER">✨ 星云</button>
+      <button id="burstBtn" title="星爆：充能 → 炸成星尘花瓣 → 冲击波 → 逆流重组（快捷键 B）">💥 星爆</button>
       <button data-mode="FOCUS">🤏 抽照片</button>
       <span class="sep"></span>
       <button id="addPhotoBtn">📷 放入照片</button>
@@ -2767,6 +2773,7 @@ const THEMES = {
     spotMain: 0xffcc66, spotBack: 0x5588ff,
     cssAccent: '#e6c15a', cssGlow: 'rgba(252,238,167,.55)',
     titleTop: '#ffffff', titleBottom: '#eebb66',
+    petal: 0xffd08a, burst: 0xffe6b8,
   },
   rose: {
     key: 'rose', primary: 0xffc7b0, bg: 0x120614, fog: 0x120614,
@@ -2777,6 +2784,7 @@ const THEMES = {
     spotMain: 0xffb3cc, spotBack: 0x9966ff,
     cssAccent: '#ffacc7', cssGlow: 'rgba(255,182,205,.6)',
     titleTop: '#ffffff', titleBottom: '#ff9ebb',
+    petal: 0xff9dbb, burst: 0xffc6da,
   },
   ice: {
     key: 'ice', primary: 0xe8eef8, bg: 0x040b18, fog: 0x040b18,
@@ -2787,6 +2795,7 @@ const THEMES = {
     spotMain: 0xcfe6ff, spotBack: 0x6688ff,
     cssAccent: '#dce8ff', cssGlow: 'rgba(207,230,255,.55)',
     titleTop: '#ffffff', titleBottom: '#a9cdff',
+    petal: 0xb9d6ff, burst: 0xdbeeff,
   },
 };
 
@@ -3639,6 +3648,9 @@ const TREE_VERT = /* glsl */`
   uniform vec3 uGarland;
   uniform vec3 uGarlandRed;
   uniform vec3 uGround;
+  uniform float uBurst;
+  uniform float uCharge;
+  uniform float uBurstGlow;
 
   attribute vec3 aScatter;
   attribute float aTone;
@@ -3673,6 +3685,25 @@ const TREE_VERT = /* glsl */`
     // 成树后枝尖随微风轻摆
     p.x += sin(uTime * 1.3 + position.y * 0.6 + aSeed * 6.0) * 0.05 * aTone * m;
 
+    // 星爆：充能时向树心一缩；炸开时沿径向 + 随机方向飞出，带整体旋转与上浮
+    p *= 1.0 - 0.055 * uCharge;
+    if (uBurst > 0.0001) {
+      vec3 radial = normalize(vec3(position.x, position.y * 0.55 + 0.45, position.z) + vec3(0.0001));
+      vec3 rnd = normalize(vec3(
+        sin(aSeed * 91.7 + 1.3) + 0.001,
+        cos(aSeed * 57.1 + 0.7),
+        sin(aSeed * 33.3 + 2.1)
+      ));
+      vec3 dir = normalize(radial + rnd * (0.45 + 0.55 * fract(aSeed * 7.0)));
+      float spd = 15.0 + 17.0 * fract(aSeed * 13.0) + 8.0 * aTone;
+      p += dir * uBurst * spd;
+      p.y += uBurst * (1.4 + 3.0 * fract(aSeed * 5.0));
+      float bs = uBurst * (0.7 + aSeed * 1.6);
+      float bc = cos(bs);
+      float bsn = sin(bs);
+      p.xz = mat2(bc, -bsn, bsn, bc) * p.xz;
+    }
+
     vec4 mv = modelViewMatrix * vec4(p, 1.0);
     gl_Position = projectionMatrix * mv;
 
@@ -3704,6 +3735,9 @@ const TREE_VERT = /* glsl */`
     }
 
     if (aKind < 0.5 || aKind > 2.5) alpha *= mix(0.75, 1.0, m);
+
+    alpha *= 1.0 + uBurstGlow * 0.55;
+    size *= 1.0 + 0.26 * uBurstGlow;
 
     vColor = col * alpha * uBrightness;
     vKind = aKind;
@@ -4078,6 +4112,7 @@ function initThree() {
   cam.phi = cam.tPhi = Math.PI / 2;
   camera.position.set(0, 2, cam.radius);
   camera.lookAt(0, 2, 0);
+  baseFov = camera.fov;
 
   mainGroup = new THREE.Group();
   scene.add(mainGroup);
@@ -4093,6 +4128,7 @@ function initThree() {
   raycaster = new THREE.Raycaster();
   _fwd = new THREE.Vector3();
   _fpos = new THREE.Vector3();
+  _bpos = new THREE.Vector3();
   _q = new THREE.Quaternion();
   _e = new THREE.Euler();
 
@@ -4105,6 +4141,8 @@ function initThree() {
   buildStar(th);
   buildBells();
   buildGifts();
+  buildBurst();
+  buildPetals();
 
   initPost();
   resize();
@@ -4345,6 +4383,9 @@ function buildTree(th) {
     uGarland: { value: new THREE.Color(th.garland) },
     uGarlandRed: { value: new THREE.Color(th.garlandRed) },
     uGround: { value: new THREE.Color(th.ground) },
+    uBurst: { value: 0 },
+    uCharge: { value: 0 },
+    uBurstGlow: { value: 0 },
   };
 
   const mat = new THREE.ShaderMaterial({
@@ -4927,20 +4968,22 @@ function updateGifts() {
     const cs = Math.cos(swirl);
     const sn = Math.sin(swirl);
 
+    const bo = burstState.out || 0;
+    const bl = Math.hypot(g.base.x, g.base.z) + 0.001;
     g.wrap.position.set(
-      cs * x - sn * z,
-      g.scatter.y + (g.base.y - g.scatter.y) * mm,
-      sn * x + cs * z
+      cs * x - sn * z + (g.base.x / bl) * bo * 12,
+      g.scatter.y + (g.base.y - g.scatter.y) * mm + bo * 5,
+      sn * x + cs * z + (g.base.z / bl) * bo * 12
     );
-    g.wrap.scale.setScalar(0.3 + 0.7 * mm);
-    g.wrap.rotation.y = g.baseRotY + (1 - mm) * (2.2 + g.seed * 3.5);
-    g.wrap.rotation.z = g.baseRotZ + (1 - mm) * (1.0 + g.seed * 2.0);
+    g.wrap.scale.setScalar((0.3 + 0.7 * mm) * (1 - 0.5 * bo));
+    g.wrap.rotation.y = g.baseRotY + (1 - mm) * (2.2 + g.seed * 3.5) + bo * 2.4;
+    g.wrap.rotation.z = g.baseRotZ + (1 - mm) * (1.0 + g.seed * 2.0) + bo * 1.6;
     g.wrap.visible = mm > 0.002;
 
     const pulse = 0.7 + 0.3 * Math.sin(t * (0.9 + g.seed * 0.9) + g.seed * 40.0);
     g.bodyMat.emissiveIntensity = 0.1 + 0.05 * pulse;
     g.ribbonMat.emissiveIntensity = 0.1 + 0.06 * pulse;
-    g.glow.material.opacity = 0.14 * mm * pulse;
+    g.glow.material.opacity = 0.14 * mm * pulse * (1 - 0.6 * bo);
     g.glow.scale.setScalar(g.glowSize * (1.45 + 0.25 * pulse) * (0.35 + 0.65 * mm));
   }
 }
@@ -5171,7 +5214,20 @@ function updatePhotos(dt) {
     // 拆封前完全藏起照片（封面才干净）；占位卡等树成形后再出现
     item.group.visible = state.unwrapped && (item.kind !== 'placeholder' || morph > 0.35);
 
-    item.group.position.lerp(target, damp(isFocus ? 6 : 2.2, dt));
+    // 星爆时照片跟着粒子一起被炸飞
+    let tgt = target;
+    const bOut = burstState.out || 0;
+    if (!isFocus && bOut > 0.001) {
+      const bx = item.posTree.x || 1, bz = item.posTree.z || 1;
+      const bl = Math.hypot(bx, bz) + 0.001;
+      _bpos.copy(target);
+      _bpos.x += (bx / bl) * bOut * 17;
+      _bpos.y += bOut * 7;
+      _bpos.z += (bz / bl) * bOut * 17;
+      tgt = _bpos;
+    }
+
+    item.group.position.lerp(tgt, damp(isFocus ? 6 : 2.2, dt));
 
     if (isFocus) {
       _q.copy(camera.quaternion);
@@ -5193,7 +5249,7 @@ function updatePhotos(dt) {
     else targetScale = item.kind === 'placeholder' ? 1.1 : 0.9;   // 占位卡大一点，让人看清“点这里放照片”
 
     const s = lerp(item.group.scale.x, targetScale, damp(5, dt));
-    item.group.scale.setScalar(s);
+    item.group.scale.setScalar(isFocus ? s : s * (1 - 0.6 * (burstState.out || 0)));
   }
 }
 
@@ -5363,6 +5419,10 @@ function setMode(mode) {
   if (mode !== 'FOCUS') state.focus = null;
   updateDock();
   updatePoetry();
+  if (mode === 'TREE' && pendingAutoBurst) {
+    pendingAutoBurst = false;
+    setTimeout(() => triggerBurst(), 700);
+  }
 }
 
 function updateDock() {
@@ -5467,6 +5527,18 @@ function updateCamera(dt) {
     2 + r * Math.cos(p),
     r * Math.sin(p) * Math.cos(th)
   );
+  // 星爆镜头震动 + 轻微 FOV 冲击
+  const sh = burstState.shake || 0;
+  if (sh > 0.001) {
+    camera.position.x += (Math.sin(elapsed * 91.3) + Math.sin(elapsed * 57.7)) * 0.5 * sh;
+    camera.position.y += (Math.cos(elapsed * 83.1) + Math.cos(elapsed * 47.3)) * 0.5 * sh;
+    camera.position.z += Math.sin(elapsed * 73.9) * 0.35 * sh;
+  }
+  const targetFov = baseFov + (burstState.flash || 0) * 1.6;
+  if (Math.abs(camera.fov - targetFov) > 0.01) {
+    camera.fov = targetFov;
+    camera.updateProjectionMatrix();
+  }
   camera.lookAt(0, 2, 0);
 }
 
@@ -5502,6 +5574,423 @@ function onCanvasClick(event) {
 }
 
 /* ============================================================
+   8.6 星爆：充能 → 炸成星尘与花瓣 → 冲击波光环 → 逆流重组
+   ------------------------------------------------------------
+   参考镜头拆解（22s 视频 8.7s–12.5s）：
+   · 0.00–0.42s 充能：树身向内一缩、整体变亮，树心亮环收紧、星芒爆亮
+   · 0.42–0.92s 炸裂：三道倾斜冲击波光环高速扩张（主环 + 内环 + 细外环 + 竖环），
+                 粒子沿径向炸开并旋转，花瓣翻飞，中心强光 + 放射光芒 + 镜头震动
+   · 0.92–2.45s 飘散：粒子云缓慢漂移，光环淡出，花瓣继续旋转飘散
+   · 2.45–3.95s 逆流重组：粒子螺旋回收、自下而上重新聚成树，花瓣被吸回淡出
+   ============================================================ */
+const BURST = {
+  CHARGE: 0.42,
+  RISE: 0.50,
+  HOLD: 2.45,
+  END: 3.95,
+};
+const burstState = { active: false, pending: false, t: 0, out: 0, charge: 0, glow: 0, flash: 0, shake: 0, autoDone: false };
+let pendingAutoBurst = false;
+let burstGroup = null, burstRings = [], burstCore = null, burstRays = null;
+let petalsMesh = null, petalStates = [], petalMat = null;
+let baseFov = 42;
+let _bpos = null;
+
+const easeOutCubic = (x) => 1 - Math.pow(1 - clamp(x, 0, 1), 3);
+const easeInOutCubic = (x) => { x = clamp(x, 0, 1); return x < 0.5 ? 4 * x * x * x : 1 - Math.pow(-2 * x + 2, 3) / 2; };
+
+const RING_VERT = /* glsl */`
+  varying vec2 vUv;
+  void main() { vUv = uv; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }
+`;
+const RING_FRAG = /* glsl */`
+  uniform vec3 uColor;
+  uniform float uOpacity;
+  varying vec2 vUv;
+  void main() {
+    float d = length(vUv - 0.5) * 2.0;
+    float core = smoothstep(0.935, 0.962, d) * (1.0 - smoothstep(0.972, 0.992, d));
+    float halo = exp(-pow((d - 0.962) * 34.0, 2.0)) * 0.5;
+    float inner = smoothstep(0.88, 0.935, d) * (1.0 - smoothstep(0.935, 0.972, d)) * 0.12;
+    float a = (core * 1.4 + halo + inner) * uOpacity;
+    if (a < 0.002) discard;
+    gl_FragColor = vec4(uColor * a, 1.0);
+  }
+`;
+
+function makePetalTexture() {
+  const c = document.createElement('canvas');
+  c.width = c.height = 128;
+  const ctx = c.getContext('2d');
+  const grad = ctx.createLinearGradient(64, 122, 64, 6);
+  grad.addColorStop(0, 'rgba(255,255,255,0.38)');
+  grad.addColorStop(0.45, 'rgba(255,255,255,0.86)');
+  grad.addColorStop(1, 'rgba(255,255,255,0.98)');
+  ctx.fillStyle = grad;
+  ctx.beginPath();
+  ctx.moveTo(64, 122);
+  ctx.bezierCurveTo(4, 96, 6, 34, 64, 6);
+  ctx.bezierCurveTo(122, 34, 124, 96, 64, 122);
+  ctx.closePath();
+  ctx.fill();
+  ctx.strokeStyle = 'rgba(255,255,255,0.95)';
+  ctx.lineWidth = 3.2;
+  ctx.stroke();
+  ctx.strokeStyle = 'rgba(150,185,230,0.55)';
+  ctx.lineWidth = 2.2;
+  ctx.beginPath();
+  ctx.moveTo(64, 118);
+  ctx.lineTo(64, 12);
+  ctx.stroke();
+  ctx.lineWidth = 1.2;
+  for (const k of [0.25, 0.45, 0.65]) {
+    ctx.beginPath();
+    ctx.moveTo(64, 118 - k * 100);
+    ctx.quadraticCurveTo(38, 96 - k * 86, 30, 70 - k * 68);
+    ctx.moveTo(64, 118 - k * 100);
+    ctx.quadraticCurveTo(90, 96 - k * 86, 98, 70 - k * 68);
+    ctx.stroke();
+  }
+  const tex = new THREE.CanvasTexture(c);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  return tex;
+}
+
+function makeRaysTexture() {
+  const c = document.createElement('canvas');
+  c.width = c.height = 512;
+  const ctx = c.getContext('2d');
+  ctx.translate(256, 256);
+  for (let i = 0; i < 46; i++) {
+    const a = Math.random() * Math.PI * 2;
+    const len = 60 + Math.random() * 190;
+    const g = ctx.createLinearGradient(Math.cos(a) * 18, Math.sin(a) * 18, Math.cos(a) * len, Math.sin(a) * len);
+    g.addColorStop(0, 'rgba(255,255,255,0.0)');
+    g.addColorStop(0.35, 'rgba(255,255,255,0.28)');
+    g.addColorStop(1, 'rgba(255,255,255,0)');
+    ctx.strokeStyle = g;
+    ctx.lineWidth = 1 + Math.random() * 1.6;
+    ctx.beginPath();
+    ctx.moveTo(Math.cos(a) * 10, Math.sin(a) * 10);
+    ctx.lineTo(Math.cos(a) * len, Math.sin(a) * len);
+    ctx.stroke();
+  }
+  const tex = new THREE.CanvasTexture(c);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  return tex;
+}
+
+function buildBurst() {
+  burstGroup = new THREE.Group();
+  scene.add(burstGroup);
+
+  const H = CUSTOM.treeHeight;
+  const th = THEMES[CUSTOM.theme] || THEMES.ice;
+  const defs = [
+    { first: true, r0: H * 0.40, r1: H * 1.36, life: 1.15, delay: 0.0,  tiltX: 0.42, tiltZ: 0.10, opacity: 0.95, spin: 0.20 },
+    { r0: H * 0.30, r1: H * 1.00, life: 1.05, delay: 0.06, tiltX: -0.34, tiltZ: 0.26, opacity: 0.60, spin: -0.35 },
+    { r0: H * 0.42, r1: H * 1.72, life: 0.95, delay: 0.14, tiltX: 0.20, tiltZ: -0.30, opacity: 0.32, spin: 0.45 },
+    { r0: H * 0.36, r1: H * 1.14, life: 1.20, delay: 0.03, tiltX: 1.18, tiltZ: 0.18, opacity: 0.42, spin: -0.15 },
+  ];
+  for (const def of defs) {
+    const mat = new THREE.ShaderMaterial({
+      uniforms: { uColor: { value: new THREE.Color(th.burst) }, uOpacity: { value: 0 } },
+      vertexShader: RING_VERT, fragmentShader: RING_FRAG,
+      transparent: true, depthTest: false, depthWrite: false, blending: THREE.AdditiveBlending, side: THREE.DoubleSide,
+    });
+    const mesh = new THREE.Mesh(new THREE.PlaneGeometry(2, 2), mat);
+    mesh.visible = false;
+    mesh.renderOrder = 8;
+    mesh.rotation.x = def.tiltX;
+    mesh.rotation.z = def.tiltZ;
+    burstGroup.add(mesh);
+    burstRings.push(Object.assign({ mesh, mat }, def));
+  }
+
+  burstCore = new THREE.Sprite(new THREE.SpriteMaterial({
+    map: makeGlowTexture(), color: th.burst, transparent: true, depthWrite: false, depthTest: false,
+    blending: THREE.AdditiveBlending, opacity: 0,
+  }));
+  burstCore.position.set(0, 1.5, 0);
+  burstCore.renderOrder = 9;
+  scene.add(burstCore);
+
+  burstRays = new THREE.Sprite(new THREE.SpriteMaterial({
+    map: makeRaysTexture(), color: th.burst, transparent: true, depthWrite: false, depthTest: false,
+    blending: THREE.AdditiveBlending, opacity: 0,
+  }));
+  burstRays.position.set(0, 1.5, 0);
+  burstRays.renderOrder = 9;
+  scene.add(burstRays);
+}
+
+function buildPetals() {
+  const count = tier === 'high' ? 72 : tier === 'medium' ? 56 : 40;
+  const th = THEMES[CUSTOM.theme] || THEMES.ice;
+  petalMat = new THREE.MeshBasicMaterial({
+    map: makePetalTexture(),
+    color: th.petal,
+    transparent: true, depthWrite: false, side: THREE.DoubleSide, toneMapped: false, opacity: 0,
+  });
+  petalsMesh = new THREE.InstancedMesh(new THREE.PlaneGeometry(1, 1), petalMat, count);
+  petalsMesh.frustumCulled = false;
+  petalsMesh.visible = false;
+  petalsMesh.renderOrder = 7;
+  scene.add(petalsMesh);
+  petalStates = [];
+  const H = CUSTOM.treeHeight;
+  const R = CUSTOM.treeRadius;
+  for (let i = 0; i < count; i++) {
+    const h = 0.05 + Math.random() * 0.9;
+    const r = R * Math.pow(1 - h, 1.05) * (0.35 + 0.6 * Math.random()) + 0.4;
+    const a = Math.random() * Math.PI * 2;
+    const x = Math.cos(a) * r;
+    const z = Math.sin(a) * r;
+    const y = -H / 2 + H * h;
+    petalStates.push({
+      sx: x, sy: y, sz: z,
+      dx: (x / (Math.hypot(x, z) + 0.001)) * (0.55 + Math.random() * 0.7) + (Math.random() - 0.5) * 0.6,
+      dy: 0.10 + Math.random() * 0.55,
+      dz: (z / (Math.hypot(x, z) + 0.001)) * (0.55 + Math.random() * 0.7) + (Math.random() - 0.5) * 0.6,
+      speed: 12 + Math.random() * 16,
+      size: 1.0 + Math.random() * 1.7,
+      rx: (Math.random() - 0.5) * 4.2,
+      ry: (Math.random() - 0.5) * 4.2,
+      rz: (Math.random() - 0.5) * 4.2,
+      rx0: Math.random() * 6.28, ry0: Math.random() * 6.28, rz0: Math.random() * 6.28,
+      x, y, z, vx: 0, vy: 0, vz: 0,
+      mat: new THREE.Matrix4(), q: new THREE.Quaternion(), e: new THREE.Euler(),
+      p: new THREE.Vector3(), s: new THREE.Vector3(),
+    });
+  }
+}
+
+function resetPetals() {
+  for (const st of petalStates) {
+    st.x = st.sx; st.y = st.sy; st.z = st.sz;
+    const l = Math.hypot(st.dx, st.dz) + 0.001;
+    st.vx = (st.dx / l) * st.speed;
+    st.vz = (st.dz / l) * st.speed;
+    st.vy = st.dy * st.speed * 0.55 + 2.0;
+  }
+}
+
+function updatePetals(dt, t) {
+  if (!petalsMesh) return;
+  if (!burstState.active) { petalsMesh.visible = false; return; }
+  petalsMesh.visible = true;
+  const gatherK = clamp((t - BURST.HOLD) / (BURST.END - BURST.HOLD), 0, 1);
+  const fadeIn = clamp((t - BURST.CHARGE) / 0.18, 0, 1);
+  const fadeOut = 1 - THREE.MathUtils.smoothstep(gatherK, 0.55, 1.0);
+  petalMat.opacity = fadeIn * fadeOut;
+  for (let i = 0; i < petalStates.length; i++) {
+    const st = petalStates[i];
+    if (t >= BURST.CHARGE) {
+      if (gatherK < 0.001) {
+        const drag = Math.exp(-1.55 * dt);
+        st.vx *= drag; st.vy = st.vy * drag - 1.6 * dt; st.vz *= drag;
+        st.x += st.vx * dt; st.y += st.vy * dt; st.z += st.vz * dt;
+      } else {
+        const tx = Math.sin(st.sx * 0.3 + i) * 1.5;
+        const ty = st.sy * 0.35 + 1.5;
+        const tz = Math.cos(st.sz * 0.3 + i) * 1.5;
+        const k = 5.2 * (0.4 + gatherK);
+        st.vx += ((tx - st.x) * k - (tz - st.z) * k * 0.55) * dt;
+        st.vy += (ty - st.y) * k * 0.8 * dt;
+        st.vz += ((tz - st.z) * k + (tx - st.x) * k * 0.55) * dt;
+        const drag = Math.exp(-2.2 * dt);
+        st.vx *= drag; st.vy *= drag; st.vz *= drag;
+        st.x += st.vx * dt; st.y += st.vy * dt; st.z += st.vz * dt;
+      }
+    }
+    st.e.set(st.rx0 + st.rx * t, st.ry0 + st.ry * t, st.rz0 + st.rz * t);
+    st.q.setFromEuler(st.e);
+    const sc = st.size * clamp((t - BURST.CHARGE) / 0.2, 0, 1) * (1 - 0.78 * gatherK);
+    st.p.set(st.x, st.y, st.z);
+    st.s.set(sc, sc, sc);
+    st.mat.compose(st.p, st.q, st.s);
+    petalsMesh.setMatrixAt(i, st.mat);
+  }
+  petalsMesh.instanceMatrix.needsUpdate = true;
+}
+
+function updateBurst(dt) {
+  if (burstState.pending && !burstState.active && state.mode === 'TREE' && morph > 0.78) {
+    burstState.pending = false;
+    startBurst();
+  }
+
+  const el = $('#burstFlash');
+  if (!burstState.active) {
+    if (el && el.style.opacity !== '0') el.style.opacity = '0';
+    if (treeUniforms && treeUniforms.uBurst.value !== 0) {
+      treeUniforms.uBurst.value = 0;
+      treeUniforms.uCharge.value = 0;
+      treeUniforms.uBurstGlow.value = 0;
+    }
+    if (petalsMesh) petalsMesh.visible = false;
+    burstState.out = 0; burstState.charge = 0; burstState.glow = 0; burstState.flash = 0; burstState.shake = 0;
+    if (burstCore) burstCore.material.opacity = 0;
+    if (burstRays) burstRays.material.opacity = 0;
+    for (const ring of burstRings) { ring.mesh.visible = false; ring.mat.uniforms.uOpacity.value = 0; }
+    return;
+  }
+
+  burstState.t += dt;
+  const t = burstState.t;
+  const { CHARGE, RISE, HOLD, END } = BURST;
+
+  const charge = t < CHARGE ? easeOutCubic(t / CHARGE) : Math.max(0, 1 - (t - CHARGE) / 0.22);
+  let out = 0;
+  if (t >= CHARGE && t < CHARGE + RISE) out = easeOutCubic((t - CHARGE) / RISE);
+  else if (t >= CHARGE + RISE && t < HOLD) out = 1;
+  else if (t >= HOLD && t < END) out = 1 - easeInOutCubic((t - HOLD) / (END - HOLD));
+  const flash = t < CHARGE ? 0 : Math.max(0, 1 - (t - CHARGE) / 0.32);
+  const glow = Math.max(charge * 0.9, t >= CHARGE ? Math.max(0, 1 - (t - CHARGE) / 1.1) : 0);
+
+  burstState.out = out;
+  burstState.charge = charge;
+  burstState.glow = glow;
+  burstState.flash = flash;
+  burstState.shake = flash * 0.55;
+
+  if (treeUniforms) {
+    treeUniforms.uBurst.value = out;
+    treeUniforms.uCharge.value = charge;
+    treeUniforms.uBurstGlow.value = charge * 0.75 + glow * 0.45 + flash * 0.35;
+  }
+
+  if (el) el.style.opacity = String(Math.min(0.5, flash * 0.5 + charge * 0.05));
+
+  if (hasPost && finalMat && finalMat.uniforms) {
+    finalMat.uniforms.uStrength.value = CUSTOM.bloom.strength * (1 + 0.30 * charge + 0.70 * flash);
+    finalMat.uniforms.uExposure.value = CUSTOM.bloom.exposure * (1 + 0.07 * charge + 0.16 * flash);
+  }
+
+  const th = THEMES[CUSTOM.theme] || THEMES.ice;
+  for (const ring of burstRings) {
+    if (t < CHARGE) {
+      if (ring.first) {
+        ring.mesh.visible = true;
+        ring.mesh.scale.setScalar(ring.r0 * (1.45 - 0.45 * charge));
+        ring.mesh.rotation.z = ring.tiltZ + ring.spin * t;
+        ring.mat.uniforms.uColor.value.setHex(th.burst);
+        ring.mat.uniforms.uOpacity.value = 0.25 + 0.45 * charge;
+      } else {
+        ring.mesh.visible = false;
+        ring.mat.uniforms.uOpacity.value = 0;
+      }
+      continue;
+    }
+    const rt = t - CHARGE - ring.delay;
+    if (rt < 0) { ring.mesh.visible = false; ring.mat.uniforms.uOpacity.value = 0; continue; }
+    const p = clamp(rt / ring.life, 0, 1);
+    if (p >= 1) { ring.mesh.visible = false; ring.mat.uniforms.uOpacity.value = 0; continue; }
+    ring.mesh.visible = true;
+    ring.mesh.scale.setScalar(ring.r0 + (ring.r1 - ring.r0) * easeOutCubic(p));
+    ring.mesh.rotation.z = ring.tiltZ + ring.spin * rt;
+    ring.mat.uniforms.uColor.value.setHex(th.burst);
+    ring.mat.uniforms.uOpacity.value = ring.opacity * Math.pow(1 - p, 1.5) * (0.55 + 0.45 * easeOutCubic(clamp(rt / 0.22, 0, 1)));
+  }
+
+  if (burstCore) {
+    const k = t < CHARGE ? charge * 0.40 : Math.max(0, 1 - (t - CHARGE) / 0.50);
+    burstCore.material.opacity = Math.min(0.8, k * 1.1);
+    burstCore.material.color.setHex(th.burst);
+    const s = t < CHARGE ? 6 + 6 * charge : 12 + 24 * easeOutCubic(clamp((t - CHARGE) / 0.50, 0, 1));
+    burstCore.scale.setScalar(s);
+  }
+  if (burstRays) {
+    const k = t < CHARGE ? charge * 0.35 : Math.max(0, 1 - (t - CHARGE) / 0.65);
+    burstRays.material.opacity = Math.min(0.85, k * 1.0);
+    burstRays.material.color.setHex(th.burst);
+    const s = t < CHARGE ? 10 + 6 * charge : 20 + 50 * easeOutCubic(clamp((t - CHARGE) / 0.65, 0, 1));
+    burstRays.scale.setScalar(s);
+    burstRays.material.rotation = (t < CHARGE ? 0.12 : 0.12 + 0.6 * (t - CHARGE));
+  }
+
+  updatePetals(dt, t);
+
+  if (t >= END) {
+    burstState.active = false;
+    burstState.t = 0;
+    burstState.out = 0; burstState.charge = 0; burstState.glow = 0; burstState.flash = 0; burstState.shake = 0;
+    if (treeUniforms) { treeUniforms.uBurst.value = 0; treeUniforms.uCharge.value = 0; treeUniforms.uBurstGlow.value = 0; }
+    if (hasPost && finalMat && finalMat.uniforms) {
+      finalMat.uniforms.uStrength.value = CUSTOM.bloom.strength;
+      finalMat.uniforms.uExposure.value = CUSTOM.bloom.exposure;
+    }
+    if (el) el.style.opacity = '0';
+  }
+}
+
+function burstSound() {
+  const ctx = getAudio();
+  if (!ctx) return;
+  const now = ctx.currentTime;
+  const tb = now + BURST.CHARGE;
+
+  // 充能上行音
+  const o1 = ctx.createOscillator(); const g1 = ctx.createGain();
+  o1.type = 'sine';
+  o1.frequency.setValueAtTime(180, now);
+  o1.frequency.exponentialRampToValueAtTime(720, tb);
+  g1.gain.setValueAtTime(0.0001, now);
+  g1.gain.exponentialRampToValueAtTime(0.045, tb - 0.06);
+  g1.gain.exponentialRampToValueAtTime(0.0001, tb + 0.05);
+  o1.connect(g1).connect(ctx.destination);
+  o1.start(now); o1.stop(tb + 0.12);
+
+  // 爆裂噪声扫频
+  const len = Math.floor(ctx.sampleRate * 1.2);
+  const buf = ctx.createBuffer(1, len, ctx.sampleRate);
+  const data = buf.getChannelData(0);
+  for (let i = 0; i < len; i++) data[i] = (Math.random() * 2 - 1) * Math.pow(1 - i / len, 2.2);
+  const src = ctx.createBufferSource(); src.buffer = buf;
+  const bp = ctx.createBiquadFilter(); bp.type = 'bandpass';
+  bp.frequency.setValueAtTime(2400, tb);
+  bp.frequency.exponentialRampToValueAtTime(260, tb + 0.9);
+  bp.Q.value = 0.8;
+  const g2 = ctx.createGain();
+  g2.gain.setValueAtTime(0.0001, tb);
+  g2.gain.exponentialRampToValueAtTime(0.15, tb + 0.03);
+  g2.gain.exponentialRampToValueAtTime(0.0001, tb + 1.15);
+  src.connect(bp).connect(g2).connect(ctx.destination);
+  src.start(tb);
+
+  // 低频冲击
+  const o2 = ctx.createOscillator(); const g3 = ctx.createGain();
+  o2.type = 'sine';
+  o2.frequency.setValueAtTime(110, tb);
+  o2.frequency.exponentialRampToValueAtTime(42, tb + 0.42);
+  g3.gain.setValueAtTime(0.0001, tb);
+  g3.gain.exponentialRampToValueAtTime(0.20, tb + 0.02);
+  g3.gain.exponentialRampToValueAtTime(0.0001, tb + 0.55);
+  o2.connect(g3).connect(ctx.destination);
+  o2.start(tb); o2.stop(tb + 0.6);
+
+  [1046.5, 1318.5, 1568, 2093].forEach((f, i) => bell(f, BURST.CHARGE + 0.04 + i * 0.05, 1.6, 0.032));
+  [659.25, 783.99, 1046.5].forEach((f, i) => bell(f, BURST.HOLD + 0.75 + i * 0.11, 1.5, 0.028));
+}
+
+function startBurst() {
+  if (burstState.active) return;
+  burstState.active = true;
+  burstState.pending = false;
+  burstState.t = 0;
+  resetPetals();
+  burstSound();
+}
+
+function triggerBurst() {
+  if (burstState.active || burstState.pending) return;
+  if (!state.unwrapped) return;
+  if (state.mode !== 'TREE') setMode('TREE');
+  if (morph < 0.78) { burstState.pending = true; return; }
+  startBurst();
+}
+
+/* ============================================================
    9. 每帧更新
    ============================================================ */
 function updateTree(dt) {
@@ -5514,24 +6003,28 @@ function updateTree(dt) {
   treeUniforms.uTime.value = elapsed;
 
   const t = elapsed;
-  const appear = THREE.MathUtils.smoothstep(morph, 0.55, 1.0);
+  const appearRaw = THREE.MathUtils.smoothstep(morph, 0.55, 1.0);
+  // 星爆时挂饰/星芒先被炸开（隐藏），重组后再回来；充能时星芒爆亮
+  const bOut = burstState.out || 0;
+  const bCharge = burstState.charge || 0;
+  const appear = appearRaw * (1 - Math.min(1, bOut * 2.2));
 
   if (starSprite) {
     const pulse = 1 + 0.08 * Math.sin(t * 2.2);
-    starSprite.scale.setScalar(9.6 * pulse * (0.15 + 0.85 * appear));
-    starSprite.material.opacity = 0.35 + 0.65 * appear;
+    starSprite.scale.setScalar(9.6 * pulse * (0.15 + 0.85 * appear) * (1 + 0.35 * bCharge));
+    starSprite.material.opacity = Math.min(1, (0.35 + 0.65 * appear) * (1 + 0.30 * bCharge));
   }
   if (starHalo) {
     const pulse = 1 + 0.08 * Math.sin(t * 2.2);
-    starHalo.scale.setScalar(17 * pulse * (0.4 + 0.6 * appear));
-    starHalo.material.opacity = 0.28 * appear;
+    starHalo.scale.setScalar(17 * pulse * (0.4 + 0.6 * appear) * (1 + 0.3 * bCharge));
+    starHalo.material.opacity = Math.min(1, 0.28 * appear * (1 + 0.45 * bCharge));
   }
   if (starMesh) {
     starMesh.visible = appear > 0.01;
-    starMesh.scale.setScalar(0.35 + 0.65 * appear);
+    starMesh.scale.setScalar((0.35 + 0.65 * appear) * (1 + 0.35 * bCharge));
     starMesh.rotation.y = t * 0.7;
     starMesh.material.opacity = appear;
-    starMesh.material.emissiveIntensity = 0.85 + 0.35 * Math.sin(t * 2.2);
+    starMesh.material.emissiveIntensity = 0.85 + 0.35 * Math.sin(t * 2.2) + 0.55 * bCharge;
   }
   if (ornamentMesh) {
     ornamentMesh.visible = appear > 0.002;
@@ -5598,6 +6091,7 @@ function animate(now) {
 
   updateCamera(dt);
   updateTree(dt);
+  updateBurst(dt);
   updatePhotos(dt);
   updateSnow(dt);
   if (auroraUniforms) auroraUniforms.uTime.value = elapsed;
@@ -5651,6 +6145,8 @@ function setTheme(key, opts = {}) {
       treeUniforms.uGarlandRed.value.setHex(th.garlandRed);
       treeUniforms.uGround.value.setHex(th.ground);
     }
+    if (petalMat) petalMat.color.setHex(th.petal);
+    for (const ring of burstRings) ring.mat.uniforms.uColor.value.setHex(th.burst);
     if (starSprite) {
       starSprite.material.map = makeStarTexture(th.starPoints);
       starSprite.material.color.setHex(th.starColor);
@@ -6388,6 +6884,15 @@ function unwrapGift() {
   setTimeout(() => {
     if (!gestureLoopOn) toast('✋ 右下角可开启摄像头「隔空手势」', 3200);
   }, 5600);
+
+  // 树成形后自动来一次「星爆」镜头（只自动播一次，之后可随时点 💥 星爆 重播）
+  setTimeout(() => {
+    if (burstState.autoDone) return;
+    burstState.autoDone = true;
+    if (window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches) return;
+    if (state.mode === 'TREE') triggerBurst();
+    else pendingAutoBurst = true;
+  }, 6400);
 }
 
 function skipIntro() {
@@ -6407,6 +6912,9 @@ function bindDock() {
       else setMode(mode);
     });
   });
+
+  const burstBtn = $('#burstBtn');
+  if (burstBtn) burstBtn.addEventListener('click', () => triggerBurst());
 
   $('#addPhotoBtn').addEventListener('click', openFilePicker);
   $('#letterBtn').addEventListener('click', openLetter);
@@ -6573,6 +7081,7 @@ function bindKeyboard() {
     switch (e.key.toLowerCase()) {
       case 't': setMode('TREE'); break;
       case 's': setMode('SCATTER'); break;
+      case 'b': triggerBurst(); break;
       case 'f': focusNextPhoto(); break;
       case 'h':
         toggleCleanMode();
@@ -6609,7 +7118,7 @@ function showFatal(err) {
 }
 
 /* 调试 / 二次开发入口：控制台里可以直接用 window.STARLIGHT */
-window.STARLIGHT = { CUSTOM, THEMES, photos, state, setMode, focusPhoto, setTheme, addUserPhoto, layoutPhotos, toggleGestures, stopGestures, generateShareLink,
+window.STARLIGHT = { CUSTOM, THEMES, photos, state, setMode, focusPhoto, setTheme, addUserPhoto, layoutPhotos, toggleGestures, stopGestures, generateShareLink, triggerBurst, burstState,
   gestureInfo: () => ({ on: gestureLoopOn, ready: !!handLandmarker, active: gestureActive, frames: gestureFrames, hands: gestureLastHands }),
   shareUrl: () => buildShareUrl({}) };
 
