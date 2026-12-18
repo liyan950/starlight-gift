@@ -415,6 +415,9 @@ body.unwrapped .gesture-fab{opacity:1;pointer-events:auto}
         <button class="btn primary" id="qrDownload" type="button" hidden>下载二维码 PNG</button>
       </div>
     </div>
+    <div class="row" id="shareTextRow" hidden style="margin-top:10px">
+      <button class="btn" id="shareTextOnly" type="button" style="flex:1">改用文字版短链接（可生成二维码）</button>
+    </div>
     <div class="panel-actions">
       <button class="btn" id="shareClose" type="button">关闭</button>
       <button class="btn primary" id="shareCopy" type="button">复制链接</button>
@@ -3029,14 +3032,21 @@ function renderShareQr(url) {
   lastQrDataUrl = '';
   if (downloadBtn) downloadBtn.hidden = true;
 
-  if (isUnshareableUrl(url) || typeof qrcode !== 'function') {
+  const tooLong = (url || '').length > 1500;
+  const localBad = isUnshareableUrl(url);
+  if (localBad || typeof qrcode !== 'function' || tooLong) {
     img.hidden = true;
     img.removeAttribute('src');
-    if (manual) manual.hidden = false;
+    if (manual) manual.hidden = !localBad;
     if (tip) {
-      tip.textContent = /^file:/i.test(url || location.href)
-        ? '本机文件（file://）没法做成能扫的二维码：把 https 链接粘到下面即可生成'
-        : '这个地址手机打不开：把公网 https 链接粘到下面生成二维码';
+      if (tooLong) {
+        tip.textContent = '链接里带着照片，内容太长（约 ' + Math.max(1, Math.ceil((url || '').length / 1024)) +
+          'KB），二维码装不下；直接复制上面的链接发给对方即可，对方用浏览器打开就能看到全部照片和文字。';
+      } else {
+        tip.textContent = /^file:/i.test(url || location.href)
+          ? '本机文件（file://）没法做成能扫的二维码：把 https 链接粘到下面即可生成'
+          : '这个地址手机打不开：把公网 https 链接粘到下面生成二维码';
+      }
     }
     return;
   }
@@ -3083,6 +3093,8 @@ function openShareModal(url, note) {
   $('#shareUrl').value = url || '';
   $('#shareNote').textContent = note;
   renderShareQr(url);
+  const textRow = $('#shareTextRow');
+  if (textRow) textRow.hidden = !(url && url.length > 1500);
   modal.hidden = false;
   setTimeout(() => {
     const input = $('#shareUrl');
@@ -3246,7 +3258,7 @@ function applyStoredPayload(data) {
 }
 
 /* ---------- 纯静态托管下的「照片打包进链接」 ---------- */
-const EMBED_BUDGET_CHARS = 58000;   // 最终链接长度预算（数据部分；base64 后约 78KB）
+const EMBED_LINK_BUDGET = 12000;    // 整条链接（#p=xxx 之后）最大字符数，约 12KB，浏览器/微信复制粘贴都稳
 const EMBED_MAX_PHOTOS = 8;
 
 function b64urlEncode(str) {
@@ -3277,6 +3289,21 @@ function readEmbeddedGift() {
   }
 }
 
+let webpEncodeOk = null;
+function encodeCanvasDataUrl(cv, quality) {
+  if (webpEncodeOk !== false) {
+    try {
+      const webp = cv.toDataURL('image/webp', quality);
+      if (webp && webp.indexOf('data:image/webp') === 0) {
+        webpEncodeOk = true;
+        return webp;
+      }
+    } catch (err) {}
+    webpEncodeOk = false;
+  }
+  try { return cv.toDataURL('image/jpeg', quality); } catch (err) { return null; }
+}
+
 function compressDataUrl(src, maxSide, quality) {
   return new Promise((resolve) => {
     const img = new Image();
@@ -3291,22 +3318,34 @@ function compressDataUrl(src, maxSide, quality) {
       ctx.imageSmoothingEnabled = true;
       ctx.imageSmoothingQuality = 'high';
       ctx.drawImage(img, 0, 0, w, h);
-      try { resolve(cv.toDataURL('image/jpeg', quality)); } catch (err) { resolve(null); }
+      resolve(encodeCanvasDataUrl(cv, quality));
     };
     img.onerror = () => resolve(null);
     img.src = src;
   });
 }
 
-/** 把一张照片压缩到指定字符预算内（先降分辨率再降质量） */
+/** 把一张照片压缩到指定字符预算内（优先 WebP，先降分辨率再降质量；原图只解码一次） */
 async function compressToBudget(src, maxChars) {
-  const sides = [520, 460, 400, 360, 320, 280, 240];
-  const qualities = [0.62, 0.54, 0.46, 0.38, 0.32];
+  let img;
+  try { img = await loadImage(src); } catch (err) { return null; }
+  const sides = [720, 640, 560, 500, 460, 420, 380, 340, 300, 260, 220];
+  const qualities = [0.66, 0.6, 0.54, 0.48, 0.42, 0.36, 0.3];
   let smallest = null;
   for (const side of sides) {
+    const scale = Math.min(1, side / Math.max(img.width, img.height));
+    const w = Math.max(1, Math.round(img.width * scale));
+    const h = Math.max(1, Math.round(img.height * scale));
+    const cv = document.createElement('canvas');
+    cv.width = w;
+    cv.height = h;
+    const ctx = cv.getContext('2d');
+    ctx.imageSmoothingEnabled = true;
+    ctx.imageSmoothingQuality = 'high';
+    ctx.drawImage(img, 0, 0, w, h);
     for (const q of qualities) {
-      const data = await compressDataUrl(src, side, q);
-      if (!data) return null;
+      const data = encodeCanvasDataUrl(cv, q);
+      if (!data) return smallest;
       if (!smallest || data.length < smallest.length) smallest = data;
       if (data.length <= maxChars) return data;
     }
@@ -3314,12 +3353,14 @@ async function compressToBudget(src, maxChars) {
   return smallest;
 }
 
-/** 把照片 + 文案打包进 URL 的 # 部分（# 不会发给服务器，所以没有 8KB 限制） */
+/** 把照片 + 文案打包进 URL 的 # 部分（# 不会发给服务器，对方打开页面就能直接还原，不依赖任何短链服务） */
 async function buildEmbeddedPayload(photoSources, opts = {}) {
   const maxPhotos = opts.maxPhotos || EMBED_MAX_PHOTOS;
-  const totalBudget = opts.budget || EMBED_BUDGET_CHARS;
+  const linkBudget = opts.linkBudget || EMBED_LINK_BUDGET;
   const list = photoSources.slice(0, maxPhotos);
-  const budget = Math.max(4000, Math.floor(totalBudget / Math.max(1, list.length)));
+  const baseLen = appRoot().length + 3 + 320;  // 基础地址 + #p= + 文案字段余量
+  const dataBudget = Math.max(1800, Math.floor((linkBudget - baseLen) / 1.34) - 200);
+  const budget = Math.max(850, Math.floor(dataBudget / Math.max(1, list.length)));
   const photos = [];
   for (const src of list) {
     const small = await compressToBudget(src, budget);
@@ -3338,23 +3379,6 @@ async function buildEmbeddedPayload(photoSources, opts = {}) {
   const encoded = b64urlEncode(JSON.stringify(payload));
   const longUrl = appRoot() + '#p=' + encoded;
   return { longUrl, count: photos.length };
-}
-
-/** 用 spoo.me 缩短链接（支持 90KB+ 的长地址，浏览器可直接调用） */
-async function shortenLongUrl(longUrl) {
-  const body = new URLSearchParams({ url: longUrl });
-  const res = await fetch('https://spoo.me/', {
-    method: 'POST',
-    body,
-    headers: { Accept: 'application/json' },
-  });
-  if (!res.ok) {
-    const detail = await res.text().catch(() => '');
-    throw new Error('shorten HTTP ' + res.status + ' ' + detail.slice(0, 80));
-  }
-  const data = await res.json();
-  if (!data || !data.short_url) throw new Error('no short url');
-  return String(data.short_url).replace(/^http:/, 'https:');
 }
 
 async function uploadGiftPayload() {
@@ -3420,28 +3444,11 @@ async function generateShareLink(btn) {
       if (userPhotos.length) {
         try {
           const sources = userPhotos.map((p) => p.source);
-          let embedded = await buildEmbeddedPayload(sources);
-          let short = '';
+          const embedded = await buildEmbeddedPayload(sources);
           if (embedded) {
-            try {
-              short = await shortenLongUrl(embedded.longUrl);
-            } catch (err) {
-              console.warn('[share] 短链失败，尝试更小的包重试', err);
-              const retry = await buildEmbeddedPayload(sources, { maxPhotos: 3, budget: 30000 });
-              if (retry) {
-                try {
-                  short = await shortenLongUrl(retry.longUrl);
-                  embedded = retry;
-                } catch (err2) {
-                  console.warn('[share] 重试仍失败', err2);
-                }
-              }
-            }
-          }
-          if (embedded) {
-            url = short || embedded.longUrl;
-            note = '已把 ' + embedded.count + ' 张照片压缩后打包进链接，对方打开就能看到同样的照片。';
-            if (!short) note += ' 链接缩短失败，链接会较长，建议直接复制发送。';
+            url = embedded.longUrl;
+            note = '已把 ' + embedded.count + ' 张照片、名字和祝福语一起打包进这条链接（约 ' +
+              Math.max(1, Math.ceil(url.length / 1024)) + 'KB，链接有点长）。整条复制发给对方，对方用浏览器打开就能看到一模一样的礼物。';
           }
         } catch (err) {
           console.warn('[share] 照片打包失败', err);
@@ -5352,7 +5359,7 @@ async function loadInitialPhotos() {
       }
     }
   }
-  if (giftPhotos.length) toast('正在取回礼物照片…', 2600);
+  if (giftPhotos.length) toast('正在还原礼物照片…', 2200);
   for (const src of sources) {
     let ok = false;
     for (let attempt = 0; attempt < 2 && !ok; attempt++) {
@@ -7308,28 +7315,44 @@ function openFilePicker() {
   $('#photoInput').click();
 }
 
+function commitCustomForm() {
+  const to = $('#fTo').value.trim() || '亲爱的你';
+  const from = $('#fFrom').value.trim() || '我';
+  const title = $('#fTitle').value.trim() || 'Merry Christmas';
+  const msg = $('#fMsg').value.trim() || CUSTOM.msg;
+  CUSTOM.to = to.slice(0, 24);
+  CUSTOM.from = from.slice(0, 28);
+  CUSTOM.title = title.slice(0, 36);
+  CUSTOM.msg = msg.slice(0, 300);
+  applyTexts();
+  saveConfig();
+}
+
 function bindModals() {
   const modal = $('#customizeModal');
+  const shareTextOnly = $('#shareTextOnly');
+  if (shareTextOnly) shareTextOnly.addEventListener('click', async () => {
+    const textUrl = buildShareUrl();
+    if (!textUrl || isUnshareableUrl(textUrl)) { toast('请先用公网 https 链接打开页面'); return; }
+    openShareModal(textUrl, '已换成文字版短链接：收礼人、落款、标题、祝福语和配色都在里面，照片不包含。扫码或复制都可以。');
+    const row = $('#shareTextRow');
+    if (row) row.hidden = true;
+    const copied = await copyText(textUrl);
+    toast(copied ? '文字版短链接已复制 ✨' : '请长按上面的链接手动复制');
+  });
   $('#pickPhotos').addEventListener('click', openFilePicker);
 
   $('#saveCustom').addEventListener('click', () => {
-    const to = $('#fTo').value.trim() || '亲爱的你';
-    const from = $('#fFrom').value.trim() || '我';
-    const title = $('#fTitle').value.trim() || 'Merry Christmas';
-    const msg = $('#fMsg').value.trim() || CUSTOM.msg;
-
-    CUSTOM.to = to.slice(0, 24);
-    CUSTOM.from = from.slice(0, 28);
-    CUSTOM.title = title.slice(0, 36);
-    CUSTOM.msg = msg.slice(0, 300);
-
-    applyTexts();
-    saveConfig();
+    commitCustomForm();
     modal.hidden = true;
     toast('已保存 ✨');
   });
 
-  $('#copyLink').addEventListener('click', (e) => generateShareLink(e.currentTarget));
+  $('#copyLink').addEventListener('click', (e) => {
+    commitCustomForm();   // 刚改的文字直接生效，不用先点「完成」
+    modal.hidden = true;  // 收起定制弹窗，只留专属链接弹窗
+    generateShareLink(e.currentTarget);
+  });
 
   // 专属链接弹窗
   const shareModal = $('#shareModal');
