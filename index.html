@@ -3267,30 +3267,71 @@ function applyStoredPayload(data) {
 }
 
 /* ---------- 纯静态托管下的「照片打包进链接」 ---------- */
-const EMBED_LINK_BUDGET = 12000;    // 整条链接（#p=xxx 之后）最大字符数，约 12KB，浏览器/微信复制粘贴都稳
+// 发出去的是短链（约 20 字符），这条长链接只在短链 302 跳转时用：
+// 72KB 以内既不会超过短链服务上限（spoo.me 实测 ~110KB 可跳转），也低于 iOS Safari 地址栏 ~80K 上限
+const EMBED_LINK_BUDGET = 72000;
 const EMBED_MAX_PHOTOS = 8;
 
 function b64urlEncode(str) {
   const bytes = new TextEncoder().encode(str);
-  let bin = '';
-  for (let i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]);
-  return btoa(bin).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+  return bytesToB64Url(bytes);
 }
 
 function b64urlDecode(str) {
+  return new TextDecoder().decode(b64UrlToBytes(str));
+}
+
+function bytesToB64Url(bytes) {
+  let bin = '';
+  const chunk = 0x8000;
+  for (let i = 0; i < bytes.length; i += chunk) {
+    bin += String.fromCharCode.apply(null, bytes.subarray(i, i + chunk));
+  }
+  return btoa(bin).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+}
+
+function b64UrlToBytes(str) {
   let b64 = str.replace(/-/g, '+').replace(/_/g, '/');
   while (b64.length % 4) b64 += '=';
   const bin = atob(b64);
   const bytes = new Uint8Array(bin.length);
   for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
-  return new TextDecoder().decode(bytes);
+  return bytes;
+}
+
+function bytesToDataUrl(bytes, mime) {
+  let bin = '';
+  const chunk = 0x8000;
+  for (let i = 0; i < bytes.length; i += chunk) {
+    bin += String.fromCharCode.apply(null, bytes.subarray(i, i + chunk));
+  }
+  return 'data:' + (mime || 'image/webp') + ';base64,' + btoa(bin);
 }
 
 function readEmbeddedGift() {
   const hash = location.hash || '';
   if (!hash.startsWith('#p=')) return null;
   try {
-    const data = JSON.parse(b64urlDecode(hash.slice(3)));
+    const raw = b64UrlToBytes(hash.slice(3));
+    // v2 二进制容器：'SGP2' + 4字节 meta 长度 + meta JSON + 照片二进制连续存放
+    // （比「JSON + base64 照片」再整体 base64 省掉一层 4/3 膨胀，同样长度能放清晰得多的照片）
+    if (raw.length > 12 && raw[0] === 0x53 && raw[1] === 0x47 && raw[2] === 0x50 && raw[3] === 0x32) {
+      const metaLen = ((raw[4] << 24) | (raw[5] << 16) | (raw[6] << 8) | raw[7]) >>> 0;
+      if (!metaLen || 8 + metaLen > raw.length) return null;
+      const meta = JSON.parse(new TextDecoder().decode(raw.subarray(8, 8 + metaLen)));
+      if (!meta || meta.v !== 2) return null;
+      const photos = [];
+      let off = 8 + metaLen;
+      for (const f of meta.f || []) {
+        const n = f && (f.n >>> 0);
+        if (!n || off + n > raw.length) break;
+        photos.push(bytesToDataUrl(raw.subarray(off, off + n), (f && f.t) || 'image/webp'));
+        off += n;
+      }
+      return { v: 1, to: meta.to, from: meta.from, t: meta.t, m: meta.m, th: meta.th, ph: photos };
+    }
+    // v1 旧格式：JSON + base64url（继续兼容老链接）
+    const data = JSON.parse(new TextDecoder().decode(raw));
     return data && data.v === 1 ? data : null;
   } catch (err) {
     console.warn('[embed] 链接数据解析失败', err);
@@ -3298,48 +3339,33 @@ function readEmbeddedGift() {
   }
 }
 
-let webpEncodeOk = null;
-function encodeCanvasDataUrl(cv, quality) {
-  if (webpEncodeOk !== false) {
-    try {
-      const webp = cv.toDataURL('image/webp', quality);
-      if (webp && webp.indexOf('data:image/webp') === 0) {
-        webpEncodeOk = true;
-        return webp;
-      }
-    } catch (err) {}
-    webpEncodeOk = false;
-  }
-  try { return cv.toDataURL('image/jpeg', quality); } catch (err) { return null; }
-}
-
-function compressDataUrl(src, maxSide, quality) {
+/** canvas → 二进制（优先 WebP，不支持时回退 JPEG） */
+function encodeCanvasBytes(cv, quality) {
   return new Promise((resolve) => {
-    const img = new Image();
-    img.onload = () => {
-      const scale = Math.min(1, maxSide / Math.max(img.width, img.height));
-      const w = Math.max(1, Math.round(img.width * scale));
-      const h = Math.max(1, Math.round(img.height * scale));
-      const cv = document.createElement('canvas');
-      cv.width = w;
-      cv.height = h;
-      const ctx = cv.getContext('2d');
-      ctx.imageSmoothingEnabled = true;
-      ctx.imageSmoothingQuality = 'high';
-      ctx.drawImage(img, 0, 0, w, h);
-      resolve(encodeCanvasDataUrl(cv, quality));
+    if (!cv.toBlob) return resolve(null);
+    const grab = (blob, mime) => {
+      if (!blob) return resolve(null);
+      blob.arrayBuffer().then((buf) => resolve({ bytes: new Uint8Array(buf), mime }))
+        .catch(() => resolve(null));
     };
-    img.onerror = () => resolve(null);
-    img.src = src;
+    try {
+      cv.toBlob((blob) => {
+        if (blob && blob.type === 'image/webp') return grab(blob, 'image/webp');
+        cv.toBlob((b2) => {
+          if (b2 && b2.type === 'image/jpeg') return grab(b2, 'image/jpeg');
+          grab(blob, (blob && blob.type) || 'image/webp');
+        }, 'image/jpeg', quality);
+      }, 'image/webp', quality);
+    } catch (err) { resolve(null); }
   });
 }
 
-/** 把一张照片压缩到指定字符预算内（优先 WebP，先降分辨率再降质量；原图只解码一次） */
-async function compressToBudget(src, maxChars) {
+/** 把一张照片压到 maxBytes 以内：从高分辨率往低试，第一个装得下的就是最清晰的组合 */
+async function compressToTarget(src, maxBytes) {
   let img;
   try { img = await loadImage(src); } catch (err) { return null; }
-  const sides = [720, 640, 560, 500, 460, 420, 380, 340, 300, 260, 220];
-  const qualities = [0.66, 0.6, 0.54, 0.48, 0.42, 0.36, 0.3];
+  const sides = [1400, 1280, 1152, 1024, 920, 840, 760, 680, 600, 520, 460, 400, 340, 300, 260, 220];
+  const qualities = [0.86, 0.82, 0.78, 0.74, 0.7, 0.66, 0.6, 0.54, 0.48, 0.42, 0.36, 0.3, 0.24];
   let smallest = null;
   for (const side of sides) {
     const scale = Math.min(1, side / Math.max(img.width, img.height));
@@ -3353,10 +3379,11 @@ async function compressToBudget(src, maxChars) {
     ctx.imageSmoothingQuality = 'high';
     ctx.drawImage(img, 0, 0, w, h);
     for (const q of qualities) {
-      const data = encodeCanvasDataUrl(cv, q);
-      if (!data) return smallest;
-      if (!smallest || data.length < smallest.length) smallest = data;
-      if (data.length <= maxChars) return data;
+      const enc = await encodeCanvasBytes(cv, q);
+      if (!enc || !enc.bytes || !enc.bytes.length) break;
+      const cand = { bytes: enc.bytes, mime: enc.mime, side: w };
+      if (!smallest || cand.bytes.length < smallest.bytes.length) smallest = cand;
+      if (cand.bytes.length <= maxBytes) return cand;
     }
   }
   return smallest;
@@ -3367,27 +3394,42 @@ async function buildEmbeddedPayload(photoSources, opts = {}) {
   const maxPhotos = opts.maxPhotos || EMBED_MAX_PHOTOS;
   const linkBudget = opts.linkBudget || EMBED_LINK_BUDGET;
   const list = photoSources.slice(0, maxPhotos);
-  const baseLen = appRoot().length + 3 + 320;  // 基础地址 + #p= + 文案字段余量
-  const dataBudget = Math.max(1800, Math.floor((linkBudget - baseLen) / 1.34) - 200);
-  const budget = Math.max(850, Math.floor(dataBudget / Math.max(1, list.length)));
-  const photos = [];
+  const baseLen = appRoot().length + 3;  // 基础地址 + '#p='
+  const totalBytes = Math.max(4000, Math.floor((linkBudget - baseLen) * 3 / 4) - 16);
+  const metaReserve = 260 + 62 * list.length;
+  const perPhoto = Math.max(2200, Math.floor((totalBytes - metaReserve) / Math.max(1, list.length)));
+  const files = [];
+  let rawBytes = 0;
   for (const src of list) {
-    const small = await compressToBudget(src, budget);
-    if (small) photos.push(small);
+    const enc = await compressToTarget(src, perPhoto);
+    if (enc && enc.bytes && enc.bytes.length) {
+      files.push(enc);
+      rawBytes += enc.bytes.length;
+    }
   }
-  if (!photos.length) return null;
-  const payload = {
-    v: 1,
+  if (!files.length) return null;
+  const meta = {
+    v: 2,
     to: CUSTOM.to,
     from: CUSTOM.from,
     t: CUSTOM.title,
     m: CUSTOM.msg,
     th: CUSTOM.theme,
-    ph: photos,
+    f: files.map((f) => ({ t: f.mime, n: f.bytes.length })),
   };
-  const encoded = b64urlEncode(JSON.stringify(payload));
+  const metaBytes = new TextEncoder().encode(JSON.stringify(meta));
+  const out = new Uint8Array(8 + metaBytes.length + rawBytes);
+  out[0] = 0x53; out[1] = 0x47; out[2] = 0x50; out[3] = 0x32; // 'SGP2'
+  out[4] = (metaBytes.length >>> 24) & 255;
+  out[5] = (metaBytes.length >>> 16) & 255;
+  out[6] = (metaBytes.length >>> 8) & 255;
+  out[7] = metaBytes.length & 255;
+  out.set(metaBytes, 8);
+  let off = 8 + metaBytes.length;
+  for (const f of files) { out.set(f.bytes, off); off += f.bytes.length; }
+  const encoded = bytesToB64Url(out);
   const longUrl = appRoot() + '#p=' + encoded;
-  return { longUrl, count: photos.length };
+  return { longUrl, count: files.length };
 }
 
 async function uploadGiftPayload() {
@@ -3526,11 +3568,11 @@ async function generateShareLink(btn) {
             } catch (err) { console.warn('[share] 短链接异常', err); }
             if (shortUrl) {
               url = shortUrl;
-              note = '已把 ' + embedded.count + ' 张照片、名字和祝福语打包成礼物，并自动生成了短链接。直接发给对方，点开就会跳到礼物页；也可以扫下面的二维码。';
+              note = '已把 ' + embedded.count + ' 张照片高清打包、并自动生成了短链接。直接发给对方，点开就会跳到礼物页（照片原图清晰度保留）；也可以扫下面的二维码。';
             } else {
               url = embedded.longUrl;
-              note = '已把 ' + embedded.count + ' 张照片、名字和祝福语一起打包进这条链接（约 ' +
-                Math.max(1, Math.ceil(url.length / 1024)) + 'KB，链接有点长；短链服务暂时没连上）。整条复制发给对方；如果对方说打不开，可以点下面「改用完整长链接」或「文字版短链接」。';
+              note = '已把 ' + embedded.count + ' 张照片高清打包进这条长链接（约 ' +
+                Math.max(1, Math.ceil(url.length / 1024)) + 'KB；短链服务暂时没连上，长链接直接发聊天软件可能会被截断）。可以稍后再试，或点下面「改用文字版短链接」先发文字版。';
             }
           }
         } catch (err) {
@@ -7443,8 +7485,8 @@ function bindModals() {
   if (shareLongBtn) shareLongBtn.addEventListener('click', async () => {
     const longUrl = shareAltLongUrl;
     if (!longUrl) return;
-    const longNote = '这是完整长链接（约 ' + Math.max(1, Math.ceil(longUrl.length / 1024)) +
-      'KB）：照片和文字都放在 # 后面，不会被服务器看到。对方在手机浏览器里打开就能看到全部内容；注意有些聊天软件会把长链接截断，所以短链接打不开时才用这条。';
+    const longNote = '这是高清完整长链接（约 ' + Math.max(1, Math.ceil(longUrl.length / 1024)) +
+      'KB）：照片和文字都放在 # 后面，不会被服务器看到。对方在手机浏览器里打开就能看到全部高清照片；注意有些聊天软件会把长链接截断，所以优先发短链，短链打不开时才用这条。';
     openShareModal(longUrl, longNote);
     const copied = await copyText(longUrl);
     toast(copied ? '完整长链接已复制 ✅' : '请长按上面的链接手动复制', 2600);
