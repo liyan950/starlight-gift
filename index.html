@@ -418,6 +418,9 @@ body.unwrapped .gesture-fab{opacity:1;pointer-events:auto}
     <div class="row" id="shareTextRow" hidden style="margin-top:10px">
       <button class="btn" id="shareTextOnly" type="button" style="flex:1">改用文字版短链接（可生成二维码）</button>
     </div>
+    <div class="row" id="shareLongRow" hidden style="margin-top:10px">
+      <button class="btn" id="shareLongBtn" type="button" style="flex:1">改用完整长链接（短链打不开时用）</button>
+    </div>
     <div class="panel-actions">
       <button class="btn" id="shareClose" type="button">关闭</button>
       <button class="btn primary" id="shareCopy" type="button">复制链接</button>
@@ -3087,14 +3090,20 @@ function renderShareQr(url) {
   }
 }
 
-function openShareModal(url, note) {
+let shareAltLongUrl = '';
+
+function openShareModal(url, note, opts) {
   const modal = $('#shareModal');
   if (!modal) return;
+  const altLong = (opts && opts.altLong) || '';
+  shareAltLongUrl = altLong && altLong !== url ? altLong : '';
   $('#shareUrl').value = url || '';
   $('#shareNote').textContent = note;
   renderShareQr(url);
   const textRow = $('#shareTextRow');
   if (textRow) textRow.hidden = !(url && url.length > 1500);
+  const longRow = $('#shareLongRow');
+  if (longRow) longRow.hidden = !shareAltLongUrl;
   modal.hidden = false;
   setTimeout(() => {
     const input = $('#shareUrl');
@@ -3402,6 +3411,67 @@ async function uploadGiftPayload() {
   return data.id;
 }
 
+/* ---------- 长链接 → 短链接（短链发微信/QQ 不会被截断，还能生成二维码） ---------- */
+function hasOwnBackend() {
+  // GitHub Pages 等纯静态托管没有 /api/gift 后端，跳过上传尝试
+  if (window.__DEPLOY_CONFIG__) return false;
+  if (/\.github\.io$/i.test(location.hostname || '')) return false;
+  return true;
+}
+
+async function shortenShareLink(longUrl) {
+  if (!longUrl || !/^https?:\/\//i.test(longUrl)) return '';
+  const enc = encodeURIComponent(longUrl);
+  const providers = [
+    {
+      name: 'spoo.me',
+      run: async (signal) => {
+        const res = await fetch('https://spoo.me/', {
+          method: 'POST', signal,
+          headers: { 'Content-Type': 'application/x-www-form-urlencoded', 'Accept': 'application/json' },
+          body: 'url=' + enc,
+        });
+        if (!res.ok) throw new Error('HTTP ' + res.status);
+        const data = await res.json();
+        const short = data && (data.short_url || data.shortUrl || data.url);
+        if (!short) throw new Error('no short_url');
+        return String(short).replace(/^http:\/\//i, 'https://');
+      },
+    },
+    {
+      name: 'da.gd',
+      run: async (signal) => {
+        const res = await fetch('https://da.gd/s', {
+          method: 'POST', signal,
+          headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+          body: 'url=' + enc,
+        });
+        if (!res.ok) throw new Error('HTTP ' + res.status);
+        const text = (await res.text()).trim();
+        if (!/^https?:\/\//i.test(text)) throw new Error('bad response');
+        return text;
+      },
+    },
+  ];
+  for (const provider of providers) {
+    const ctl = new AbortController();
+    const timer = setTimeout(() => { try { ctl.abort(); } catch (e) {} }, 9000);
+    try {
+      const short = await provider.run(ctl.signal);
+      clearTimeout(timer);
+      if (short && /^https?:\/\//i.test(short) && short.length <= 180) {
+        console.log('[share] 短链接生成成功（' + provider.name + '）', short);
+        return short;
+      }
+      console.warn('[share] 短链接返回异常（' + provider.name + '）', short);
+    } catch (err) {
+      clearTimeout(timer);
+      console.warn('[share] 短链接失败（' + provider.name + '）', err && err.message);
+    }
+  }
+  return '';
+}
+
 async function generateShareLink(btn) {
   if (shareBusy) return;
   shareBusy = true;
@@ -3415,8 +3485,9 @@ async function generateShareLink(btn) {
 
     let uploaded = false;
     if (userPhotos.length) {
-      // 1) 自建服务器
+      // 1) 自建服务器（纯静态托管没有这个后端，直接跳过）
       try {
+        if (!hasOwnBackend()) throw new Error('static-host');
         const id = await uploadGiftPayload();
         url = buildShareUrl({ g: id });
         note = '链接里已打包 ' + userPhotos.length + ' 张照片和你们的名字，手机打开就能看到同一份礼物。';
@@ -3440,15 +3511,27 @@ async function generateShareLink(btn) {
       }
     }
 
+    let altLong = '';
     if (!uploaded) {
       if (userPhotos.length) {
         try {
           const sources = userPhotos.map((p) => p.source);
           const embedded = await buildEmbeddedPayload(sources);
           if (embedded) {
-            url = embedded.longUrl;
-            note = '已把 ' + embedded.count + ' 张照片、名字和祝福语一起打包进这条链接（约 ' +
-              Math.max(1, Math.ceil(url.length / 1024)) + 'KB，链接有点长）。整条复制发给对方，对方用浏览器打开就能看到一模一样的礼物。';
+            altLong = embedded.longUrl;
+            let shortUrl = '';
+            try {
+              if (btn) btn.textContent = '正在生成短链接…';
+              shortUrl = await shortenShareLink(embedded.longUrl);
+            } catch (err) { console.warn('[share] 短链接异常', err); }
+            if (shortUrl) {
+              url = shortUrl;
+              note = '已把 ' + embedded.count + ' 张照片、名字和祝福语打包成礼物，并自动生成了短链接。直接发给对方，点开就会跳到礼物页；也可以扫下面的二维码。';
+            } else {
+              url = embedded.longUrl;
+              note = '已把 ' + embedded.count + ' 张照片、名字和祝福语一起打包进这条链接（约 ' +
+                Math.max(1, Math.ceil(url.length / 1024)) + 'KB，链接有点长；短链服务暂时没连上）。整条复制发给对方；如果对方说打不开，可以点下面「改用完整长链接」或「文字版短链接」。';
+            }
           }
         } catch (err) {
           console.warn('[share] 照片打包失败', err);
@@ -3471,7 +3554,7 @@ async function generateShareLink(btn) {
     }
 
     const copied = await copyText(url);
-    openShareModal(url, note + (copied ? ' 链接已自动复制 ✅' : ' 请长按上面的链接手动复制。'));
+    openShareModal(url, note + (copied ? ' 链接已自动复制 ✅' : ' 请长按上面的链接手动复制。'), { altLong });
   } finally {
     shareBusy = false;
     if (btn) { btn.disabled = false; btn.textContent = label; }
@@ -7356,6 +7439,16 @@ function bindModals() {
 
   // 专属链接弹窗
   const shareModal = $('#shareModal');
+  const shareLongBtn = $('#shareLongBtn');
+  if (shareLongBtn) shareLongBtn.addEventListener('click', async () => {
+    const longUrl = shareAltLongUrl;
+    if (!longUrl) return;
+    const longNote = '这是完整长链接（约 ' + Math.max(1, Math.ceil(longUrl.length / 1024)) +
+      'KB）：照片和文字都放在 # 后面，不会被服务器看到。对方在手机浏览器里打开就能看到全部内容；注意有些聊天软件会把长链接截断，所以短链接打不开时才用这条。';
+    openShareModal(longUrl, longNote);
+    const copied = await copyText(longUrl);
+    toast(copied ? '完整长链接已复制 ✅' : '请长按上面的链接手动复制', 2600);
+  });
   $('#shareClose').addEventListener('click', () => { shareModal.hidden = true; });
   shareModal.addEventListener('click', (e) => { if (e.target === shareModal) shareModal.hidden = true; });
   $('#shareCopy').addEventListener('click', async () => {
@@ -7508,8 +7601,20 @@ window.STARLIGHT = { CUSTOM, THEMES, photos, state, setMode, focusPhoto, setThem
 
 (async function boot() {
   loadConfig();
-  applyGiftFromHash();            // 链接 #p=xxx：照片/名字打包在链接里
+  const initialHash = location.hash || '';
+  const hashApplied = applyGiftFromHash();   // 链接 #p=xxx：照片/名字打包在链接里
+  if (!hashApplied && initialHash.indexOf('#p=') === 0) {
+    // 链接被聊天软件截断或复制不全：明确告诉对方，而不是默默显示成默认礼物
+    setTimeout(() => {
+      toast('⚠️ 这条专属链接不完整（可能被聊天软件截断了）。请让发送方重新发「短链接」或二维码。', 6500);
+    }, 2200);
+  }
   await maybeLoadGiftFromUrl();   // 礼物链接 ?g=xxx：把名字、主题、照片取回来
+
+  // 同一标签页里又打开新的礼物链接时，刷新一下应用新礼物
+  window.addEventListener('hashchange', () => {
+    if ((location.hash || '').indexOf('#p=') === 0) location.reload();
+  });
   applyTexts();
   bindCover();
   bindDock();
